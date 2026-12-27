@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
   BrandLogo,
@@ -20,10 +20,14 @@ export const PairingScreen: React.FC = () => {
     isRequestingPairing,
     demoMode,
     refreshPairingCode,
+    submitAdminPairingCode,
     demoCompletePairing,
     exitToSetup,
     openMaintenance,
   } = useAgent();
+
+  const [showAdminInput, setShowAdminInput] = useState(false);
+  const [adminCode, setAdminCode] = useState('');
 
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -120,11 +124,39 @@ export const PairingScreen: React.FC = () => {
               </Text>
             </TVFocusable>
 
+            <TVFocusable variant="ghost" onPress={() => setShowAdminInput((v) => !v)}>
+              <Text style={styles.ghostText}>
+                {showAdminInput ? 'Hide Admin Code' : 'Enter Admin Code'}
+              </Text>
+            </TVFocusable>
+
             <TVFocusable variant="ghost" onPress={() => void exitToSetup()}>
               <Icon name="arrow-left" size={16} color={COLORS.textSecondary} />
               <Text style={styles.ghostText}>Change Server</Text>
             </TVFocusable>
           </View>
+
+          {showAdminInput ? (
+            <View style={styles.adminCodeRow}>
+              <TextInput
+                value={adminCode}
+                onChangeText={setAdminCode}
+                placeholder="Enter 6-digit Admin code"
+                placeholderTextColor={COLORS.textMuted}
+                keyboardType="number-pad"
+                maxLength={12}
+                style={styles.adminInput}
+              />
+              <TVFocusable
+                variant="primary"
+                disabled={isRequestingPairing || adminCode.trim().length < 4}
+                onPress={() => void submitAdminPairingCode(adminCode)}
+              >
+                <Icon name="check" size={17} color={COLORS.bg} />
+                <Text style={styles.primaryText}>Pair</Text>
+              </TVFocusable>
+            </View>
+          ) : null}
         </View>
 
         {pairing?.pairingUrl ? (
@@ -241,6 +273,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 14,
     marginTop: 6,
+  },
+  adminCodeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 6,
+  },
+  adminInput: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 2,
+    borderColor: COLORS.borderStrong,
+    borderRadius: TV_SAFE.radiusSm,
+    color: COLORS.text,
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: 4,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    width: 260,
+    fontVariant: ['tabular-nums'],
   },
   primaryText: {
     color: COLORS.bg,

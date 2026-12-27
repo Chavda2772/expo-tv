@@ -1,4 +1,20 @@
 import { API_ENDPOINTS, REQUEST_TIMEOUT_MS } from '../constants';
+import {
+  isPlayArenaSnapshot,
+  mapAgentPlatformToPlayArena,
+  normalizePairingRequest,
+  normalizePairingStatus,
+  normalizePlayArenaSnapshot,
+  toPlayArenaCapabilities,
+  toPlayArenaEventBody,
+  toPlayArenaHeartbeatBody,
+  type PlayArenaPairByCodeResponse,
+  type PlayArenaPairRequestResponse,
+  type PlayArenaPairStatusResponse,
+  type PlayArenaPendingCommand,
+  type PlayArenaPingResponse,
+  type PlayArenaQrResponse,
+} from '../core/playarena-mapper';
 import { joinApiUrl } from '../core/url-validation';
 import type {
   AgentPlatform,
@@ -6,6 +22,7 @@ import type {
   DeviceAppliedPayload,
   DeviceCapabilities,
   DeviceHeartbeatPayload,
+  DeviceIdentity,
   DeviceOperationFailedPayload,
   PairingRequest,
   PairingStatusResponse,
@@ -134,6 +151,11 @@ export interface CreatePairingInput {
   capabilities: DeviceCapabilities;
 }
 
+export interface SnapshotFetchResult {
+  snapshot: AgentSnapshot;
+  pendingCommands: PlayArenaPendingCommand[];
+}
+
 export class PlayArenaApiClient {
   private readonly baseUrl: string;
 
@@ -141,68 +163,185 @@ export class PlayArenaApiClient {
     this.baseUrl = baseUrl;
   }
 
-  createPairing(input: CreatePairingInput): Promise<PairingRequest> {
-    return requestJson<PairingRequest>(this.baseUrl, API_ENDPOINTS.createPairing, {
-      method: 'POST',
-      body: input,
-    });
-  }
-
-  getPairingStatus(pairingId: string): Promise<PairingStatusResponse> {
-    return requestJson<PairingStatusResponse>(
+  async createPairing(input: CreatePairingInput): Promise<PairingRequest> {
+    const raw = await requestJson<PlayArenaPairRequestResponse>(
       this.baseUrl,
-      API_ENDPOINTS.pairingStatus(pairingId),
-      { method: 'GET' }
+      API_ENDPOINTS.createPairing,
+      {
+        method: 'POST',
+        body: {
+          deviceId: input.deviceFingerprint,
+          name: input.deviceName,
+          platform: mapAgentPlatformToPlayArena(input.platform),
+          appVersion: input.appVersion,
+          capabilities: toPlayArenaCapabilities(input.capabilities, {
+            modelName: input.modelName,
+            osVersion: input.osVersion,
+          }),
+        },
+      }
     );
+    return normalizePairingRequest(raw);
   }
 
-  fetchSnapshot(deviceId: string, deviceToken: string): Promise<AgentSnapshot> {
-    return requestJson<AgentSnapshot>(this.baseUrl, API_ENDPOINTS.snapshot(deviceId), {
+  /**
+   * Flow B (Admin-Initiated): submit a 6-digit pairing code generated in PlayArena Admin -> TV Devices.
+   */
+  async pairWithAdminCode(
+    input: CreatePairingInput & { code: string },
+    nextRevision: number
+  ): Promise<{
+    deviceId: string;
+    deviceToken: string;
+    snapshot: AgentSnapshot | null;
+    pendingCommands: PlayArenaPendingCommand[];
+  }> {
+    const raw = await requestJson<PlayArenaPairByCodeResponse>(
+      this.baseUrl,
+      API_ENDPOINTS.pairByCode,
+      {
+        method: 'POST',
+        body: {
+          code: input.code.replace(/\s+/g, '').trim(),
+          deviceId: input.deviceFingerprint,
+          name: input.deviceName,
+          platform: mapAgentPlatformToPlayArena(input.platform),
+          osVersion: input.osVersion,
+          appVersion: input.appVersion,
+          capabilities: toPlayArenaCapabilities(input.capabilities, {
+            modelName: input.modelName,
+            osVersion: input.osVersion,
+          }),
+        },
+      }
+    );
+
+    if (raw.snapshot && isPlayArenaSnapshot(raw.snapshot)) {
+      const normalized = normalizePlayArenaSnapshot(raw.snapshot, nextRevision, this.baseUrl);
+      return {
+        deviceId: raw.deviceId,
+        deviceToken: raw.deviceToken,
+        snapshot: normalized.snapshot,
+        pendingCommands: normalized.pendingCommands,
+      };
+    }
+
+    return {
+      deviceId: raw.deviceId,
+      deviceToken: raw.deviceToken,
+      snapshot: null,
+      pendingCommands: [],
+    };
+  }
+
+  getDeviceMe(deviceToken: string): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(this.baseUrl, API_ENDPOINTS.me, {
       method: 'GET',
       token: deviceToken,
     });
   }
 
-  postHeartbeat(
-    deviceId: string,
-    deviceToken: string,
-    payload: DeviceHeartbeatPayload
-  ): Promise<void> {
-    return requestJson<void>(this.baseUrl, API_ENDPOINTS.heartbeat(deviceId), {
-      method: 'POST',
+  getDeviceConfig(deviceToken: string): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(this.baseUrl, API_ENDPOINTS.config, {
+      method: 'GET',
       token: deviceToken,
-      body: payload,
     });
   }
 
-  postApplied(
-    deviceId: string,
+  async ping(deviceToken: string): Promise<PlayArenaPingResponse & { latencyMs: number }> {
+    const start = Date.now();
+    const res = await requestJson<PlayArenaPingResponse>(this.baseUrl, API_ENDPOINTS.ping, {
+      method: 'GET',
+      token: deviceToken,
+    });
+    return { ...res, latencyMs: Math.max(0, Date.now() - start) };
+  }
+
+  fetchQr(deviceToken: string): Promise<PlayArenaQrResponse> {
+    return requestJson<PlayArenaQrResponse>(this.baseUrl, API_ENDPOINTS.qr, {
+      method: 'GET',
+      token: deviceToken,
+    });
+  }
+
+  async getPairingStatus(pairingId: string): Promise<PairingStatusResponse> {
+    const raw = await requestJson<PlayArenaPairStatusResponse>(
+      this.baseUrl,
+      API_ENDPOINTS.pairingStatus(pairingId),
+      { method: 'GET' }
+    );
+    return normalizePairingStatus(raw);
+  }
+
+  async fetchSnapshot(deviceToken: string, nextRevision: number): Promise<SnapshotFetchResult> {
+    const raw = await requestJson<unknown>(this.baseUrl, API_ENDPOINTS.state, {
+      method: 'GET',
+      token: deviceToken,
+    });
+    if (isPlayArenaSnapshot(raw)) {
+      return normalizePlayArenaSnapshot(raw, nextRevision, this.baseUrl);
+    }
+    return {
+      snapshot: raw as AgentSnapshot,
+      pendingCommands: [],
+    };
+  }
+
+  postHeartbeat(
     deviceToken: string,
-    payload: DeviceAppliedPayload
+    payload: DeviceHeartbeatPayload,
+    identity: Pick<DeviceIdentity, 'appVersion' | 'osVersion'>,
+    options?: { activeSessionId?: string | null; uptimeSeconds?: number }
   ): Promise<void> {
-    return requestJson<void>(this.baseUrl, API_ENDPOINTS.applied(deviceId), {
+    return requestJson<void>(this.baseUrl, API_ENDPOINTS.heartbeat, {
       method: 'POST',
       token: deviceToken,
-      body: payload,
+      body: toPlayArenaHeartbeatBody(payload, identity, options),
+    });
+  }
+
+  postApplied(deviceToken: string, payload: DeviceAppliedPayload): Promise<void> {
+    return requestJson<void>(this.baseUrl, API_ENDPOINTS.events, {
+      method: 'POST',
+      token: deviceToken,
+      body: toPlayArenaEventBody('DISPLAY_APPLIED', payload),
     });
   }
 
   postOperationFailed(
-    deviceId: string,
     deviceToken: string,
     payload: DeviceOperationFailedPayload
   ): Promise<void> {
-    return requestJson<void>(this.baseUrl, API_ENDPOINTS.operationFailed(deviceId), {
+    return requestJson<void>(this.baseUrl, API_ENDPOINTS.events, {
       method: 'POST',
       token: deviceToken,
-      body: payload,
+      body: toPlayArenaEventBody('DISPLAY_OPERATION_FAILED', payload),
     });
   }
 
-  unpairDevice(deviceId: string, deviceToken: string): Promise<void> {
-    return requestJson<void>(this.baseUrl, API_ENDPOINTS.unpair(deviceId), {
+  acknowledgeCommand(
+    deviceToken: string,
+    commandId: string,
+    body: {
+      status: 'ACKNOWLEDGED' | 'SUCCEEDED' | 'FAILED' | 'UNSUPPORTED';
+      result?: Record<string, unknown>;
+      errorMessage?: string;
+    }
+  ): Promise<void> {
+    return requestJson<void>(this.baseUrl, API_ENDPOINTS.commandAck(commandId), {
       method: 'POST',
       token: deviceToken,
+      body,
+    });
+  }
+
+  reportUnpaired(deviceToken: string): Promise<void> {
+    return requestJson<void>(this.baseUrl, API_ENDPOINTS.events, {
+      method: 'POST',
+      token: deviceToken,
+      body: toPlayArenaEventBody('DEVICE_UNPAIRED', {
+        timestamp: new Date().toISOString(),
+      }),
     });
   }
 }

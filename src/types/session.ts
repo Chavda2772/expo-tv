@@ -25,12 +25,30 @@ export interface GamingSession {
   label?: string | null;
 }
 
+export interface SessionQrInfo {
+  mode: 'SESSION_CHECK_IN' | 'BOOK_STATION';
+  url: string | null;
+  bookingId: string | null;
+  bookingNo: string | null;
+  checkInStatus: 'PENDING' | 'APPROVED' | 'DENIED' | string | null;
+}
+
+export interface NextBookingInfo {
+  bookingId: string;
+  bookingNo: string;
+  gameName: string | null;
+  startAt: string;
+  endAt: string;
+}
+
 export interface AgentSnapshot {
   deviceId: string;
   resourceId: string;
   resourceName: string;
   consoleType?: string | null;
   bookingUrl?: string | null;
+  qr?: SessionQrInfo | null;
+  nextBooking?: NextBookingInfo | null;
   revision: number;
   serverTime: string;
   session: GamingSession | null;
@@ -50,6 +68,8 @@ export interface SessionEngineState {
   resourceName: string | null;
   consoleType: string | null;
   bookingUrl: string | null;
+  qr: SessionQrInfo | null;
+  nextBooking: NextBookingInfo | null;
   revision: number | null;
   session: GamingSession | null;
   totalDurationSeconds: number | null;

@@ -9,6 +9,7 @@ import {
   TopStatusBar,
 } from '../components';
 import { COLORS, TV_SAFE, TYPOGRAPHY } from '../constants';
+import { formatClockTime } from '../core/formatters';
 import { useAgent } from '../state/agent-context';
 
 export const IdleLockedScreen: React.FC = () => {
@@ -17,15 +18,44 @@ export const IdleLockedScreen: React.FC = () => {
   const consoleType = sessionState.consoleType ?? 'Gaming Station';
   const isOffline = connectionState === 'OFFLINE' || connectionState === 'RECONNECTING';
 
+  const qr = sessionState.qr;
+  const qrUrl = qr?.url ?? sessionState.bookingUrl;
+  const isCheckIn = qr?.mode === 'SESSION_CHECK_IN';
+  const isDenied = isCheckIn && qr?.checkInStatus === 'DENIED';
+  const nextBooking = sessionState.nextBooking;
+
+  const badgeLabel = isCheckIn
+    ? isDenied
+      ? 'CHECK-IN DENIED • LOCKED'
+      : 'SCAN QR TO START SESSION'
+    : 'STATION LOCKED';
+  const badgeTone = isDenied ? 'red' : isCheckIn ? 'amber' : 'cyan';
+
+  const cardTitle = isCheckIn
+    ? isDenied
+      ? `Check-in denied${qr?.bookingNo ? ` (${qr.bookingNo})` : ''}`
+      : `Approve & start${qr?.bookingNo ? ` • ${qr.bookingNo}` : ''}`
+    : 'Ready for next session';
+
+  const cardSubtitle = isCheckIn
+    ? isDenied
+      ? 'This booking was denied on check-in. Please contact PlayArena staff if this is unexpected.'
+      : 'Scan the QR code with the phone logged into the booking account, then tap Approve & Start to unlock this TV.'
+    : 'Ask PlayArena staff to start your session or scan the QR code to book this station.';
+
+  const qrLabel = isCheckIn
+    ? `Check in${qr?.bookingNo ? ` • ${qr.bookingNo}` : ''}`
+    : `Scan to book ${stationName}`;
+
   return (
     <View style={styles.container}>
-      <View style={styles.ambientGlow} />
+      <View style={[styles.ambientGlow, isCheckIn && !isDenied && styles.ambientGlowAmber]} />
       <TopStatusBar />
 
       <View style={styles.body}>
         <View style={styles.mainCol}>
           <View style={styles.badgeRow}>
-            <StatusBadge label="STATION LOCKED" tone="cyan" />
+            <StatusBadge label={badgeLabel} tone={badgeTone} />
             {isOffline ? <StatusBadge label="OFFLINE" tone="red" /> : null}
           </View>
 
@@ -35,17 +65,41 @@ export const IdleLockedScreen: React.FC = () => {
             <Text style={styles.consoleLabel}>{consoleType}</Text>
           </View>
 
-          <View style={styles.lockCard}>
-            <View style={styles.lockIconBox}>
-              <Icon name="lock" size={28} color={COLORS.cyan} />
+          <View
+            style={[
+              styles.lockCard,
+              isCheckIn && !isDenied && styles.lockCardCheckIn,
+              isDenied && styles.lockCardDenied,
+            ]}
+          >
+            <View
+              style={[
+                styles.lockIconBox,
+                isCheckIn && !isDenied && styles.lockIconBoxAmber,
+                isDenied && styles.lockIconBoxRed,
+              ]}
+            >
+              <Icon
+                name={isDenied ? 'warning' : 'lock'}
+                size={28}
+                color={isDenied ? COLORS.red : isCheckIn ? COLORS.amber : COLORS.cyan}
+              />
             </View>
             <View style={styles.lockCopy}>
-              <Text style={styles.lockTitle}>Ready for next session</Text>
-              <Text style={styles.lockSubtitle}>
-                Ask PlayArena staff to start your session or scan the QR code to book this station.
-              </Text>
+              <Text style={styles.lockTitle}>{cardTitle}</Text>
+              <Text style={styles.lockSubtitle}>{cardSubtitle}</Text>
             </View>
           </View>
+
+          {nextBooking && !isCheckIn ? (
+            <View style={styles.nextBookingPill}>
+              <Icon name="clock" size={15} color={COLORS.cyan} />
+              <Text style={styles.nextBookingText}>
+                Next booking: {nextBooking.gameName ?? nextBooking.bookingNo} at{' '}
+                {formatClockTime(Date.parse(nextBooking.startAt))}
+              </Text>
+            </View>
+          ) : null}
 
           {!capabilities.hdmiLockSupported ? (
             <View style={styles.honestNote}>
@@ -57,13 +111,9 @@ export const IdleLockedScreen: React.FC = () => {
           ) : null}
         </View>
 
-        {sessionState.bookingUrl ? (
-          <View style={styles.qrCol}>
-            <QrCodeView
-              value={sessionState.bookingUrl}
-              size={220}
-              label={`Scan to book ${stationName}`}
-            />
+        {qrUrl ? (
+          <View style={[styles.qrCol, isCheckIn && !isDenied && styles.qrColHighlight]}>
+            <QrCodeView value={qrUrl} size={220} label={qrLabel} />
           </View>
         ) : null}
       </View>
@@ -86,6 +136,9 @@ const styles = StyleSheet.create({
     height: 680,
     borderRadius: 340,
     backgroundColor: 'rgba(0, 229, 255, 0.055)',
+  },
+  ambientGlowAmber: {
+    backgroundColor: 'rgba(245, 158, 11, 0.075)',
   },
   body: {
     flex: 1,
@@ -133,6 +186,13 @@ const styles = StyleSheet.create({
     padding: 24,
     maxWidth: 660,
   },
+  lockCardCheckIn: {
+    borderColor: COLORS.amberBorder,
+  },
+  lockCardDenied: {
+    borderColor: COLORS.redBorder,
+    backgroundColor: COLORS.redSoft,
+  },
   lockIconBox: {
     width: 60,
     height: 60,
@@ -142,6 +202,14 @@ const styles = StyleSheet.create({
     borderColor: COLORS.cyanBorder,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  lockIconBoxAmber: {
+    backgroundColor: COLORS.amberSoft,
+    borderColor: COLORS.amberBorder,
+  },
+  lockIconBoxRed: {
+    backgroundColor: COLORS.redSoft,
+    borderColor: COLORS.redBorder,
   },
   lockCopy: {
     flex: 1,
@@ -156,6 +224,23 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 16,
     lineHeight: 23,
+  },
+  nextBookingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  nextBookingText: {
+    color: COLORS.textSecondary,
+    fontSize: 14,
+    fontWeight: '600',
   },
   honestNote: {
     flexDirection: 'row',
@@ -176,5 +261,8 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     borderRadius: TV_SAFE.radiusXl,
     padding: 28,
+  },
+  qrColHighlight: {
+    borderColor: COLORS.amberBorder,
   },
 });

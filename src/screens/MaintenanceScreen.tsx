@@ -21,6 +21,7 @@ export const MaintenanceScreen: React.FC = () => {
     capabilities,
     lastOutcome,
     lastSnapshotError,
+    lastPingStatus,
     secureTokenStorage,
     pendingReportCount,
     logs,
@@ -30,6 +31,7 @@ export const MaintenanceScreen: React.FC = () => {
     demoOffline,
     closeMaintenance,
     refreshSnapshotNow,
+    pingServerNow,
     resetPairing,
     exitToSetup,
     demoToggleOverlayPreview,
@@ -78,8 +80,10 @@ export const MaintenanceScreen: React.FC = () => {
             <InfoRow label="Platform" value={identity?.platform ?? 'Detecting'} />
             <InfoRow label="App Version" value={identity?.appVersion ?? '1.0.0'} />
             <InfoRow label="Server URL" value={config?.serverUrl ?? 'Unconfigured'} />
-            <InfoRow label="Socket State" value={connectionState} />
+            <InfoRow label="Stream State (SSE)" value={connectionState} />
             <InfoRow label="Display State" value={formatDisplayModeLabel(displayMode)} />
+            <InfoRow label="QR Mode" value={sessionState.qr?.mode ?? 'DISABLED'} />
+            <InfoRow label="Last Ping" value={lastPingStatus ?? 'Not run'} />
             <InfoRow label="Applied Revision" value={sessionState.lastAppliedRevision !== null ? `#${sessionState.lastAppliedRevision}` : 'None'} />
             <InfoRow label="Last Snapshot" value={formatRelativeTime(sessionState.lastSnapshotReceivedAt)} />
             <InfoRow label="Pending Reports" value={String(pendingReportCount)} />
@@ -127,6 +131,11 @@ export const MaintenanceScreen: React.FC = () => {
             <TVFocusable variant="secondary" onPress={() => void refreshSnapshotNow()}>
               <Icon name="refresh" size={16} color={COLORS.cyan} />
               <Text style={styles.btnText}>Fetch Snapshot Now</Text>
+            </TVFocusable>
+
+            <TVFocusable variant="secondary" onPress={() => void pingServerNow()}>
+              <Icon name="wifi" size={16} color={COLORS.green} />
+              <Text style={styles.btnText}>Ping Server</Text>
             </TVFocusable>
 
             {!confirmReset ? (

@@ -9,29 +9,38 @@ export const MAX_LOG_ENTRIES = 80;
 export const REQUEST_TIMEOUT_MS = 10_000;
 
 /**
- * Default PlayArena TV Agent API paths.
- * ARCHITECTURE.md notes exact paths/events are illustrative and should be matched to your PlayArena Next.js backend.
+ * PlayArena Next.js TV Agent API paths (matched to E:/Projects/PlayArena/app/api/tv/*).
  */
 export const API_ENDPOINTS = {
-  createPairing: '/api/tv/pairings',
-  pairingStatus: (pairingId: string) => `/api/tv/pairings/${encodeURIComponent(pairingId)}`,
-  snapshot: (deviceId: string) => `/api/tv/devices/${encodeURIComponent(deviceId)}/snapshot`,
-  heartbeat: (deviceId: string) => `/api/tv/devices/${encodeURIComponent(deviceId)}/heartbeat`,
-  applied: (deviceId: string) => `/api/tv/devices/${encodeURIComponent(deviceId)}/applied`,
-  operationFailed: (deviceId: string) =>
-    `/api/tv/devices/${encodeURIComponent(deviceId)}/operation-failed`,
-  unpair: (deviceId: string) => `/api/tv/devices/${encodeURIComponent(deviceId)}/unpair`,
+  createPairing: '/api/tv/pair/request',
+  pairingStatus: (pairingId: string) =>
+    `/api/tv/pair/status?pairingId=${encodeURIComponent(pairingId)}`,
+  pairByCode: '/api/tv/pair',
+  state: '/api/tv/device/state',
+  ping: '/api/tv/device/ping',
+  qr: '/api/tv/device/qr',
+  me: '/api/tv/device/me',
+  config: '/api/tv/device/config',
+  stream: '/api/tv/device/stream',
+  heartbeat: '/api/tv/device/heartbeat',
+  events: '/api/tv/device/events',
+  commandAck: (commandId: string) =>
+    `/api/tv/device/commands/${encodeURIComponent(commandId)}/ack`,
 } as const;
 
-export const SOCKET_EVENTS = {
-  // Server -> Agent
-  sessionUpdated: 'session:updated',
-  assignmentChanged: 'resource:assignment-changed',
-  deviceSync: 'device:sync',
-  // Agent -> Server
-  heartbeat: 'device:heartbeat',
-  applied: 'device:applied',
-  operationFailed: 'device:operation-failed',
+/**
+ * Server-Sent Events emitted by PlayArena GET /api/tv/device/stream.
+ */
+export const SSE_EVENTS = {
+  snapshot: 'state:snapshot',
+  config: 'device:config',
+  command: 'device:command',
+  sessionStarted: 'session:started',
+  sessionPaused: 'session:paused',
+  sessionResumed: 'session:resumed',
+  sessionExtended: 'session:extended',
+  sessionEnded: 'session:ended',
+  deviceRevoked: 'device:revoked',
 } as const;
 
 export const STORAGE_KEYS = {

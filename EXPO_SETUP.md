@@ -63,24 +63,30 @@ Open **Maintenance / Diagnostics** via the gear icon in the top-right corner (or
 
 ---
 
-## Backend Integration Contract (Illustrative Defaults)
+## Backend Integration Contract (PlayArena Next.js API)
 
-Because [ARCHITECTURE.md](./ARCHITECTURE.md) defines illustrative event names rather than a locked API contract, all endpoints and event names are centralized in [`src/constants/config.ts`](./src/constants/config.ts):
+All endpoints and SSE event names are centralized in [`src/constants/config.ts`](./src/constants/config.ts) and matched to `PlayArena/app/api/tv/*`:
 
 ### REST Endpoints
-- `POST /api/tv/pairings` — request short-lived pairing code
-- `GET /api/tv/pairings/:pairingId` — poll pairing status (`PENDING | COMPLETED | EXPIRED`)
-- `GET /api/tv/devices/:deviceId/snapshot` — fetch authoritative snapshot (`Authorization: Bearer <deviceToken>`)
-- `POST /api/tv/devices/:deviceId/heartbeat` — HTTP fallback heartbeat
-- `POST /api/tv/devices/:deviceId/applied` — HTTP fallback applied outcome
-- `POST /api/tv/devices/:deviceId/operation-failed` — HTTP fallback failure outcome
-- `POST /api/tv/devices/:deviceId/unpair` — best-effort maintenance unpair notification
+- `POST /api/tv/pair/request` — request short-lived pairing code (`201 Created`, Flow A)
+- `GET /api/tv/pair/status?pairingId=...` — poll pairing status (`paired`, `expired`, `deviceToken` returned once, Flow A)
+- `POST /api/tv/pair` — submit admin-generated 6-digit code (Flow B)
+- `GET /api/tv/device/me` — fetch device profile and active resource assignment
+- `GET /api/tv/device/config` — fetch admin display configuration
+- `GET /api/tv/device/state` — fetch authoritative device/assignment/session/qr/nextBooking snapshot (`Authorization: Bearer <deviceToken>`)
+- `GET` / `POST /api/tv/device/ping` — lightweight connectivity & server-clock check (`pong`, `serverTime`)
+- `GET /api/tv/device/qr` — fetch current `SESSION_CHECK_IN` or `BOOK_STATION` QR payload
+- `POST /api/tv/device/heartbeat` — report status, version, uptime, active session ID, capabilities, and display state
+- `POST /api/tv/device/events` — report durable device events (`DISPLAY_APPLIED`, `DISPLAY_OPERATION_FAILED`, `DEVICE_UNPAIRED`)
+- `POST /api/tv/device/commands/:id/ack` — acknowledge device commands (`ACKNOWLEDGED` | `SUCCEEDED` | `FAILED` | `UNSUPPORTED`)
 
 The client accepts either raw JSON responses or `{ "success": true, "data": ... }` envelopes.
 
-### Socket.IO Events
-- Server -> Agent: `session:updated`, `resource:assignment-changed`, `device:sync`
-- Agent -> Server: `device:heartbeat`, `device:applied`, `device:operation-failed`
+### QR Check-In Flow
+When a booking is active with `tvCheckInStatus === "PENDING"`, `GET /api/tv/device/state` keeps `session.state = "IDLE"` and returns `qr.mode = "SESSION_CHECK_IN"` with `qr.url` pointing to `/tv/session/<bookingId>`. The TV stays locked and shows the check-in QR until the customer scans and clicks **Approve & Start**, pushing a fresh `state:snapshot` over SSE to unlock and start the countdown.
+
+### Realtime SSE Stream (`GET /api/tv/device/stream`)
+- Server -> Agent: `state:snapshot`, `device:config`, `device:command` (`DIAGNOSTIC_PING`, `SESSION_START`, `LOCK_REQUEST`, `UNLOCK_REQUEST`), `device:revoked`
 
 ---
 

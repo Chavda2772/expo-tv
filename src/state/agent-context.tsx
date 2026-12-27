@@ -17,13 +17,15 @@ import {
 } from '../constants';
 import {
   applySnapshot,
-  clearResourceDisplayState,
   computeRemainingSeconds,
   createInitialSessionState,
   deriveDisplayMode,
+  isPlayArenaSnapshot,
   makeEventId,
   monotonicNow,
+  normalizePlayArenaSnapshot,
   shouldFetchSnapshotForNotification,
+  type PlayArenaPendingCommand,
 } from '../core';
 import {
   DemoController,
@@ -89,6 +91,7 @@ interface AgentContextValue {
   capabilities: DeviceCapabilities;
   lastOutcome: DisplayActionOutcome | null;
   lastSnapshotError: string | null;
+  lastPingStatus: string | null;
   secureTokenStorage: boolean;
   pendingReportCount: number;
   logs: AgentLogEntry[];
@@ -103,10 +106,12 @@ interface AgentContextValue {
   saveServerSetup: (serverUrl: string, realtimeUrl?: string) => Promise<void>;
   launchDemoMode: () => Promise<void>;
   refreshPairingCode: () => Promise<void>;
+  submitAdminPairingCode: (code: string) => Promise<void>;
   openMaintenance: () => void;
   closeMaintenance: () => void;
   setDemoDrawerOpen: (open: boolean) => void;
   refreshSnapshotNow: () => Promise<void>;
+  pingServerNow: () => Promise<void>;
   resetPairing: () => Promise<void>;
   exitToSetup: () => Promise<void>;
 
@@ -161,6 +166,7 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
   const [lastOutcome, setLastOutcome] = useState<DisplayActionOutcome | null>(null);
   const [lastSnapshotError, setLastSnapshotError] = useState<string | null>(null);
+  const [lastPingStatus, setLastPingStatus] = useState<string | null>(null);
   const [secureTokenStorage, setSecureTokenStorage] = useState(true);
   const [pendingReports, setPendingReports] = useState<PendingDeviceReport[]>([]);
   const [logs, setLogs] = useState<AgentLogEntry[]>([]);
@@ -194,6 +200,10 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const demoOfflineRef = useRef(demoOffline);
   const lastReportedKeyRef = useRef<string | null>(null);
   const fingerprintRef = useRef<string>('tv-init');
+  const snapshotSeqRef = useRef<number>(0);
+  const bootMonotonicRef = useRef<number>(0);
+  const ackedCommandIdsRef = useRef<Set<string>>(new Set());
+  const requestNewPairingRef = useRef<((cfg: AgentConfig) => Promise<void>) | null>(null);
   const pairingPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const snapshotPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -292,33 +302,20 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
-      const sentSocket =
-        event === 'device:applied'
-          ? realtimeClient.emitApplied(payload as DeviceAppliedPayload)
-          : realtimeClient.emitOperationFailed(payload as DeviceOperationFailedPayload);
-
-      if (sentSocket) {
-        return;
-      }
-
-      // HTTP fallback before queueing offline
+      // PlayArena records device outcomes via POST /api/tv/device/events
       try {
         const api = new PlayArenaApiClient(cfg.serverUrl);
         if (event === 'device:applied') {
-          await api.postApplied(id.deviceId, id.deviceToken, payload as DeviceAppliedPayload);
+          await api.postApplied(id.deviceToken, payload as DeviceAppliedPayload);
         } else {
-          await api.postOperationFailed(
-            id.deviceId,
-            id.deviceToken,
-            payload as DeviceOperationFailedPayload
-          );
+          await api.postOperationFailed(id.deviceToken, payload as DeviceOperationFailedPayload);
         }
       } catch {
         await queuePendingReport(event, payload as unknown as Record<string, unknown>);
         pushLog('warn', 'outbox', `Queued unsent ${event} report for reconnect reconciliation`);
       }
     },
-    [pushLog, queuePendingReport, realtimeClient]
+    [pushLog, queuePendingReport]
   );
 
   const flushPendingReports = useCallback(async () => {
@@ -343,25 +340,15 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     for (const item of currentQueue) {
       try {
         if (item.event === 'device:applied') {
-          const sent = realtimeClient.emitApplied(item.payload as unknown as DeviceAppliedPayload);
-          if (!sent) {
-            await api.postApplied(
-              id.deviceId,
-              id.deviceToken,
-              item.payload as unknown as DeviceAppliedPayload
-            );
-          }
+          await api.postApplied(
+            id.deviceToken,
+            item.payload as unknown as DeviceAppliedPayload
+          );
         } else {
-          const sent = realtimeClient.emitOperationFailed(
+          await api.postOperationFailed(
+            id.deviceToken,
             item.payload as unknown as DeviceOperationFailedPayload
           );
-          if (!sent) {
-            await api.postOperationFailed(
-              id.deviceId,
-              id.deviceToken,
-              item.payload as unknown as DeviceOperationFailedPayload
-            );
-          }
         }
       } catch {
         if (item.attempts < 5) {
@@ -381,7 +368,7 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         `Reconciled ${currentQueue.length - remaining.length} pending report(s)`
       );
     }
-  }, [pushLog, realtimeClient]);
+  }, [pushLog]);
 
   const executeDisplayAction = useCallback(
     async (mode: DisplayMode, stateForReport: SessionEngineState) => {
@@ -483,6 +470,60 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [executeDisplayAction, pushLog]
   );
 
+  const handlePendingCommands = useCallback(
+    async (commands: PlayArenaPendingCommand[]) => {
+      const cfg = configRef.current;
+      const id = identityRef.current;
+      if (!cfg || cfg.demoMode || !id || commands.length === 0) return;
+
+      const api = new PlayArenaApiClient(cfg.serverUrl);
+      const caps = adapterRef.current.getCapabilities();
+
+      for (const cmd of commands) {
+        if (!cmd.commandId || ackedCommandIdsRef.current.has(cmd.commandId)) continue;
+        ackedCommandIdsRef.current.add(cmd.commandId);
+
+        const typeUpper = String(cmd.type ?? '').toUpperCase();
+        const isDiagnosticPing = typeUpper === 'DIAGNOSTIC_PING';
+        const requiresExternalHw =
+          (typeUpper.includes('OVERLAY') && !caps.overlay) ||
+          ((typeUpper.includes('HDMI') || typeUpper.includes('INPUT') || typeUpper.includes('POWER')) &&
+            !caps.hdmiLockSupported);
+
+        try {
+          await api.acknowledgeCommand(id.deviceToken, cmd.commandId, {
+            status: requiresExternalHw ? 'UNSUPPORTED' : 'SUCCEEDED',
+            result: isDiagnosticPing
+              ? { applied: true, ping: 'pong', adapterName: caps.adapterName }
+              : {
+                  applied: !requiresExternalHw,
+                  hdmiLockConfirmed: false,
+                  adapterName: caps.adapterName,
+                  overlaySupported: caps.overlay,
+                },
+            errorMessage: requiresExternalHw
+              ? 'Standard TV APK does not support external HDMI overlay/locking/input switching.'
+              : undefined,
+          });
+          pushLog(
+            requiresExternalHw ? 'warn' : 'info',
+            'command',
+            `Ack ${cmd.type} -> ${requiresExternalHw ? 'UNSUPPORTED' : 'SUCCEEDED'}`
+          );
+        } catch {
+          ackedCommandIdsRef.current.delete(cmd.commandId);
+        }
+      }
+    },
+    [pushLog]
+  );
+
+  const nextLocalRevision = useCallback(() => {
+    const next = Math.max(sessionStateRef.current.revision ?? 0, snapshotSeqRef.current) + 1;
+    snapshotSeqRef.current = next;
+    return next;
+  }, []);
+
   const fetchAuthoritativeSnapshot = useCallback(
     async (source = 'sync') => {
       const cfg = configRef.current;
@@ -501,8 +542,12 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       try {
         const api = new PlayArenaApiClient(cfg.serverUrl);
-        const snap = await api.fetchSnapshot(id.deviceId, id.deviceToken);
-        await applyIncomingSnapshot(snap, source);
+        const { snapshot, pendingCommands } = await api.fetchSnapshot(
+          id.deviceToken,
+          nextLocalRevision()
+        );
+        await applyIncomingSnapshot(snapshot, source);
+        await handlePendingCommands(pendingCommands);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to fetch snapshot';
         setLastSnapshotError(message);
@@ -513,7 +558,7 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
     },
-    [applyIncomingSnapshot, demoController, executeDisplayAction, pushLog]
+    [applyIncomingSnapshot, demoController, executeDisplayAction, handlePendingCommands, nextLocalRevision, pushLog]
   );
 
   const sendHeartbeat = useCallback(async () => {
@@ -546,16 +591,28 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     if (cfg.demoMode) return;
 
-    const sent = realtimeClient.emitHeartbeat(payload);
-    if (!sent) {
-      try {
-        const api = new PlayArenaApiClient(cfg.serverUrl);
-        await api.postHeartbeat(id.deviceId, id.deviceToken, payload);
-      } catch {
-        // Silent heartbeat retry on next cycle
-      }
+    try {
+      const api = new PlayArenaApiClient(cfg.serverUrl);
+      const uptimeSeconds =
+        bootMonotonicRef.current > 0
+          ? Math.max(0, Math.floor((monotonicNow() - bootMonotonicRef.current) / 1000))
+          : 0;
+      await api.postHeartbeat(
+        id.deviceToken,
+        payload,
+        {
+          appVersion: id.appVersion,
+          osVersion: id.osVersion,
+        },
+        {
+          activeSessionId: current.session?.id ?? null,
+          uptimeSeconds,
+        }
+      );
+    } catch {
+      // Silent heartbeat retry on next cycle
     }
-  }, [realtimeClient]);
+  }, []);
 
   const startOperationalConnection = useCallback(
     async (cfg: AgentConfig, id: DeviceIdentity) => {
@@ -597,52 +654,68 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
       } else {
         const targetRealtime = cfg.realtimeUrl || cfg.serverUrl;
-        realtimeClient.connect(
-          targetRealtime,
-          { deviceId: id.deviceId, deviceToken: id.deviceToken },
-          {
-            onConnect: () => {
-              setConnectionState('CONNECTED');
-              pushLog('info', 'socket', 'Connected to PlayArena realtime service');
-              void fetchAuthoritativeSnapshot('reconnect').then(() => flushPendingReports());
-            },
-            onDisconnect: (reason) => {
-              setConnectionState('RECONNECTING');
-              pushLog('warn', 'socket', `Disconnected (${reason}); continuing confirmed countdown`);
-            },
-            onConnectError: (msg) => {
-              setConnectionState('OFFLINE');
-              pushLog('error', 'socket', `Realtime error: ${msg}`);
-            },
-            onReconnectAttempt: (attempt) => {
-              setConnectionState('RECONNECTING');
-              pushLog('info', 'socket', `Reconnect attempt #${attempt}`);
-            },
-            onSessionUpdated: (payload) => {
-              const decision = shouldFetchSnapshotForNotification(
-                sessionStateRef.current,
-                payload,
-                'session:updated'
+        realtimeClient.connect(targetRealtime, id.deviceToken, {
+          onConnect: () => {
+            setConnectionState('CONNECTED');
+            pushLog('info', 'sse', 'Connected to PlayArena live event stream');
+            void flushPendingReports();
+          },
+          onDisconnect: (reason) => {
+            setConnectionState('RECONNECTING');
+            pushLog('warn', 'sse', `Stream disconnected (${reason}); continuing confirmed countdown`);
+          },
+          onConnectError: (msg) => {
+            setConnectionState('OFFLINE');
+            pushLog('error', 'sse', `Realtime error: ${msg}`);
+          },
+          onReconnectAttempt: (attempt) => {
+            setConnectionState('RECONNECTING');
+            pushLog('info', 'sse', `Reconnect attempt #${attempt}`);
+          },
+          onSnapshot: (rawPayload) => {
+            if (isPlayArenaSnapshot(rawPayload)) {
+              const { snapshot, pendingCommands } = normalizePlayArenaSnapshot(
+                rawPayload,
+                nextLocalRevision(),
+                cfg.serverUrl
               );
-              if (!decision.shouldFetch) {
-                pushLog('info', 'session:updated', decision.reason);
-                return;
-              }
-              void fetchAuthoritativeSnapshot('session:updated');
-            },
-            onAssignmentChanged: (payload) => {
-              pushLog('warn', 'assignment', `Assignment changed (${payload.reason ?? 'refresh'})`);
-              const cleared = clearResourceDisplayState(sessionStateRef.current);
-              sessionStateRef.current = cleared;
-              setSessionState(cleared);
-              void fetchAuthoritativeSnapshot('assignment-changed');
-            },
-            onDeviceSync: () => {
-              pushLog('info', 'device:sync', 'Server requested authoritative state sync');
-              void fetchAuthoritativeSnapshot('device:sync');
-            },
-          }
-        );
+              void applyIncomingSnapshot(snapshot, 'sse:snapshot').then(() =>
+                handlePendingCommands(pendingCommands)
+              );
+            } else {
+              void fetchAuthoritativeSnapshot('sse:snapshot');
+            }
+          },
+          onConfig: () => {
+            pushLog('info', 'sse:config', 'Display config updated — refreshing snapshot');
+            void fetchAuthoritativeSnapshot('sse:config');
+          },
+          onCommand: (rawPayload) => {
+            const cmd = rawPayload as PlayArenaPendingCommand | null;
+            if (cmd?.commandId) {
+              void handlePendingCommands([cmd]);
+            }
+            void fetchAuthoritativeSnapshot('sse:command');
+          },
+          onSessionEvent: (eventName) => {
+            pushLog('info', eventName, 'Session event received — fetching latest state');
+            void fetchAuthoritativeSnapshot(eventName);
+          },
+          onRevoked: (payload) => {
+            const reason = payload?.reason ? ` (${payload.reason})` : '';
+            pushLog('error', 'sse', `Device revoked by PlayArena admin${reason} — resetting pairing`);
+            realtimeClient.destroy();
+            stopOperationalTimers();
+            void clearPairingStorage().then(() => {
+              setIdentity(null);
+              identityRef.current = null;
+              const clean = createInitialSessionState();
+              sessionStateRef.current = clean;
+              setSessionState(clean);
+              void requestNewPairingRef.current?.(cfg);
+            });
+          },
+        });
       }
 
       heartbeatRef.current = setInterval(() => {
@@ -654,9 +727,12 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }, cfg.snapshotRefreshIntervalMs);
     },
     [
+      applyIncomingSnapshot,
       demoController,
       fetchAuthoritativeSnapshot,
       flushPendingReports,
+      handlePendingCommands,
+      nextLocalRevision,
       pushLog,
       realtimeClient,
       sendHeartbeat,
@@ -765,6 +841,10 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [demoController, hardware, pushLog, startOperationalConnection, stopPairingPoll]
   );
 
+  useEffect(() => {
+    requestNewPairingRef.current = requestNewPairing;
+  }, [requestNewPairing]);
+
   // Refresh display action outcome when demo overlay preview toggles adapter
   useEffect(() => {
     if (route !== 'STATION' || !config?.demoMode) return;
@@ -808,6 +888,7 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Boot sequence: load fingerprint, pending reports, config, identity, cached snapshot
   useEffect(() => {
     let cancelled = false;
+    bootMonotonicRef.current = monotonicNow();
     const boot = async () => {
       setStartupMessage('Loading device identity & configuration...');
       const [fp, savedReports, savedConfig, savedIdentity, cachedSnapshot] = await Promise.all([
@@ -924,6 +1005,105 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     await requestNewPairing(cfg);
   }, [requestNewPairing]);
 
+  // Demo pairing completion declared before submitAdminPairingCode
+  const demoCompletePairing = useCallback(async () => {
+    if (!configRef.current?.demoMode) return;
+    const status = demoController.completePairing(0);
+    stopPairingPoll();
+    if (!status.deviceId || !status.deviceToken) return;
+    const demoIdentity: DeviceIdentity = {
+      deviceId: status.deviceId,
+      deviceToken: status.deviceToken,
+      deviceName: `${hardware.deviceName} (Demo)`,
+      fingerprint: fingerprintRef.current,
+      platform: hardware.platform,
+      osVersion: hardware.osVersion,
+      modelName: hardware.modelName,
+      appVersion: hardware.appVersion,
+    };
+    await saveDeviceIdentity(demoIdentity);
+    setIdentity(demoIdentity);
+    identityRef.current = demoIdentity;
+    pushLog('info', 'demo-pair', `Staff paired device to ${status.resourceName}`);
+    await startOperationalConnection(configRef.current, demoIdentity);
+  }, [demoController, hardware, pushLog, startOperationalConnection, stopPairingPoll]);
+
+  const submitAdminPairingCode = useCallback(
+    async (rawCode: string) => {
+      const cfg = configRef.current;
+      if (!cfg) return;
+      const cleaned = rawCode.replace(/\s+/g, '').trim();
+      if (cleaned.length < 4) {
+        setPairingError('Enter the 6-digit pairing code shown in PlayArena Admin.');
+        return;
+      }
+
+      if (cfg.demoMode) {
+        await demoCompletePairing();
+        return;
+      }
+
+      setIsRequestingPairing(true);
+      setPairingError(null);
+      try {
+        const api = new PlayArenaApiClient(cfg.serverUrl);
+        const result = await api.pairWithAdminCode(
+          {
+            code: cleaned,
+            deviceFingerprint: fingerprintRef.current,
+            deviceName: hardware.deviceName,
+            platform: hardware.platform,
+            modelName: hardware.modelName,
+            osVersion: hardware.osVersion,
+            appVersion: hardware.appVersion,
+            capabilities: adapterRef.current.getCapabilities(),
+          },
+          nextLocalRevision()
+        );
+        stopPairingPoll();
+
+        const newIdentity: DeviceIdentity = {
+          deviceId: result.deviceId,
+          deviceToken: result.deviceToken,
+          deviceName: hardware.deviceName,
+          fingerprint: fingerprintRef.current,
+          platform: hardware.platform,
+          osVersion: hardware.osVersion,
+          modelName: hardware.modelName,
+          appVersion: hardware.appVersion,
+        };
+        const storedSecurely = await saveDeviceIdentity(newIdentity);
+        setSecureTokenStorage(storedSecurely);
+        setIdentity(newIdentity);
+        identityRef.current = newIdentity;
+
+        if (result.snapshot) {
+          await applyIncomingSnapshot(result.snapshot, 'pair:code');
+          await handlePendingCommands(result.pendingCommands);
+        }
+
+        pushLog('info', 'pair', `Paired via Admin code as ${newIdentity.deviceId}`);
+        await startOperationalConnection(cfg, newIdentity);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to verify pairing code';
+        setPairingError(message);
+        pushLog('error', 'pair', `Admin code pairing failed: ${message}`);
+      } finally {
+        setIsRequestingPairing(false);
+      }
+    },
+    [
+      applyIncomingSnapshot,
+      demoCompletePairing,
+      handlePendingCommands,
+      hardware,
+      nextLocalRevision,
+      pushLog,
+      startOperationalConnection,
+      stopPairingPoll,
+    ]
+  );
+
   const openMaintenance = useCallback(() => {
     if (routeRef.current !== 'MAINTENANCE') {
       returnRouteRef.current = routeRef.current === 'STARTUP' ? 'SETUP' : routeRef.current;
@@ -940,6 +1120,32 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     await flushPendingReports();
   }, [fetchAuthoritativeSnapshot, flushPendingReports]);
 
+  const pingServerNow = useCallback(async () => {
+    const cfg = configRef.current;
+    const id = identityRef.current;
+    if (!cfg) return;
+    if (cfg.demoMode) {
+      const msg = demoOfflineRef.current ? 'Demo Offline' : 'Demo Pong (2 ms)';
+      setLastPingStatus(msg);
+      pushLog(demoOfflineRef.current ? 'warn' : 'info', 'ping', msg);
+      return;
+    }
+    if (!id) {
+      setLastPingStatus('Pair device first');
+      return;
+    }
+    try {
+      const res = await new PlayArenaApiClient(cfg.serverUrl).ping(id.deviceToken);
+      const msg = `Pong (${res.latencyMs} ms) • ${res.status}`;
+      setLastPingStatus(msg);
+      pushLog('info', 'ping', `${msg} • server ${res.serverTime}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Ping failed';
+      setLastPingStatus(`Failed: ${msg}`);
+      pushLog('error', 'ping', `Ping failed: ${msg}`);
+    }
+  }, [pushLog]);
+
   const resetPairing = useCallback(async () => {
     stopPairingPoll();
     stopOperationalTimers();
@@ -950,13 +1156,13 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const id = identityRef.current;
     if (cfg && !cfg.demoMode && id) {
       try {
-        await new PlayArenaApiClient(cfg.serverUrl).unpairDevice(id.deviceId, id.deviceToken);
+        await new PlayArenaApiClient(cfg.serverUrl).reportUnpaired(id.deviceToken);
       } catch {
         // Best effort during maintenance reset
       }
     }
 
-    await Promise.all([clearConfig(), clearPairingStorage()]);
+    await clearPairingStorage();
     setIdentity(null);
     identityRef.current = null;
     setPendingReports([]);
@@ -1005,28 +1211,6 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [demoController, realtimeClient, stopOperationalTimers, stopPairingPoll]);
 
   // Demo controls
-  const demoCompletePairing = useCallback(async () => {
-    if (!configRef.current?.demoMode) return;
-    const status = demoController.completePairing(0);
-    stopPairingPoll();
-    if (!status.deviceId || !status.deviceToken) return;
-    const demoIdentity: DeviceIdentity = {
-      deviceId: status.deviceId,
-      deviceToken: status.deviceToken,
-      deviceName: `${hardware.deviceName} (Demo)`,
-      fingerprint: fingerprintRef.current,
-      platform: hardware.platform,
-      osVersion: hardware.osVersion,
-      modelName: hardware.modelName,
-      appVersion: hardware.appVersion,
-    };
-    await saveDeviceIdentity(demoIdentity);
-    setIdentity(demoIdentity);
-    identityRef.current = demoIdentity;
-    pushLog('info', 'demo-pair', `Staff paired device to ${status.resourceName}`);
-    await startOperationalConnection(configRef.current, demoIdentity);
-  }, [demoController, hardware, pushLog, startOperationalConnection, stopPairingPoll]);
-
   const demoStartSession = useCallback(
     (durationSeconds: number, label?: string) => {
       demoController.startSession(durationSeconds, label);
@@ -1107,6 +1291,7 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     capabilities,
     lastOutcome,
     lastSnapshotError,
+    lastPingStatus,
     secureTokenStorage,
     pendingReportCount: pendingReports.length,
     logs,
@@ -1119,10 +1304,12 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     saveServerSetup,
     launchDemoMode,
     refreshPairingCode,
+    submitAdminPairingCode,
     openMaintenance,
     closeMaintenance,
     setDemoDrawerOpen,
     refreshSnapshotNow,
+    pingServerNow,
     resetPairing,
     exitToSetup,
     demoCompletePairing,
