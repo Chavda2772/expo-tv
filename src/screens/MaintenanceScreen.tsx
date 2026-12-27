@@ -22,6 +22,7 @@ export const MaintenanceScreen: React.FC = () => {
     lastOutcome,
     lastSnapshotError,
     lastPingStatus,
+    overlayStatus,
     secureTokenStorage,
     pendingReportCount,
     logs,
@@ -32,6 +33,10 @@ export const MaintenanceScreen: React.FC = () => {
     closeMaintenance,
     refreshSnapshotNow,
     pingServerNow,
+    refreshOverlayStatus,
+    requestOverlayPermission,
+    startTestBackgroundOverlay,
+    stopManualBackgroundOverlay,
     resetPairing,
     exitToSetup,
     demoToggleOverlayPreview,
@@ -83,6 +88,18 @@ export const MaintenanceScreen: React.FC = () => {
             <InfoRow label="Stream State (SSE)" value={connectionState} />
             <InfoRow label="Display State" value={formatDisplayModeLabel(displayMode)} />
             <InfoRow label="QR Mode" value={sessionState.qr?.mode ?? 'DISABLED'} />
+            <InfoRow
+              label="Counter Layout"
+              value={
+                sessionState.displayConfig?.overlayEnabled
+                  ? `Overlay (${sessionState.displayConfig.overlayPosition})`
+                  : 'Full-screen Timer'
+              }
+            />
+            <InfoRow
+              label="Lock Behavior"
+              value={sessionState.displayConfig?.lockBehavior ?? 'FULLSCREEN_LOCK'}
+            />
             <InfoRow label="Last Ping" value={lastPingStatus ?? 'Not run'} />
             <InfoRow label="Applied Revision" value={sessionState.lastAppliedRevision !== null ? `#${sessionState.lastAppliedRevision}` : 'None'} />
             <InfoRow label="Last Snapshot" value={formatRelativeTime(sessionState.lastSnapshotReceivedAt)} />
@@ -121,6 +138,73 @@ export const MaintenanceScreen: React.FC = () => {
                 <Text style={styles.outcomeMsg}>{lastOutcome.message}</Text>
               </View>
             ) : null}
+          </View>
+        </View>
+
+        {/* Background App Overlay (Android TV SYSTEM_ALERT_WINDOW + Foreground Service) */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Background App Overlay (Android TV)</Text>
+          <View style={styles.capList}>
+            <View style={styles.capRow}>
+              <Text style={styles.capLabel}>Platform Overlay Service</Text>
+              <StatusBadge
+                label={overlayStatus.supported ? 'AVAILABLE' : 'NATIVE ANDROID ONLY'}
+                tone={overlayStatus.supported ? 'green' : 'neutral'}
+                dot={false}
+              />
+            </View>
+            <View style={styles.capRow}>
+              <Text style={styles.capLabel}>Display Over Other Apps Permission</Text>
+              <StatusBadge
+                label={overlayStatus.permissionGranted ? 'GRANTED' : 'NOT GRANTED'}
+                tone={overlayStatus.permissionGranted ? 'green' : 'amber'}
+                dot={false}
+              />
+            </View>
+            <View style={styles.capRow}>
+              <Text style={styles.capLabel}>Foreground Timer Service</Text>
+              <StatusBadge
+                label={overlayStatus.running ? 'RUNNING' : 'STOPPED'}
+                tone={overlayStatus.running ? 'cyan' : 'neutral'}
+                dot={false}
+              />
+            </View>
+          </View>
+          <Text style={styles.notes}>
+            Shows a non-focusable floating countdown over other Android TV apps while PlayArena
+            runs in the background. Does NOT overlay external PS5/Xbox HDMI inputs. On Android TV
+            builds that hide the permission toggle, run:{' '}
+            adb shell appops set com.playarena.tvagent SYSTEM_ALERT_WINDOW allow
+          </Text>
+          <View style={styles.actionRow}>
+            <TVFocusable
+              variant="secondary"
+              disabled={!overlayStatus.supported}
+              onPress={() => void requestOverlayPermission()}
+            >
+              <Icon name="shield" size={16} color={COLORS.amber} />
+              <Text style={styles.btnText}>Grant Overlay Permission</Text>
+            </TVFocusable>
+            <TVFocusable variant="ghost" onPress={() => void refreshOverlayStatus()}>
+              <Icon name="refresh" size={16} color={COLORS.textSecondary} />
+              <Text style={styles.btnText}>Refresh Status</Text>
+            </TVFocusable>
+            <TVFocusable
+              variant="secondary"
+              disabled={!overlayStatus.supported || !overlayStatus.permissionGranted}
+              onPress={() => void startTestBackgroundOverlay()}
+            >
+              <Icon name="tv" size={16} color={COLORS.cyan} />
+              <Text style={styles.btnText}>Test Floating Timer</Text>
+            </TVFocusable>
+            <TVFocusable
+              variant="ghost"
+              disabled={!overlayStatus.running}
+              onPress={() => void stopManualBackgroundOverlay()}
+            >
+              <Icon name="x" size={16} color={COLORS.textSecondary} />
+              <Text style={styles.btnText}>Stop Overlay</Text>
+            </TVFocusable>
           </View>
         </View>
 

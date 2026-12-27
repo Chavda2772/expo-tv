@@ -11,11 +11,13 @@ interface OverlayCornerWidgetProps {
   progress: number;
   endingSoon: boolean;
   offline: boolean;
+  sessionLabel?: string | null;
+  endsAtLabel?: string;
 }
 
 /**
- * Compact corner HUD shown only when an overlay-capable display adapter is active
- * (in Demo Mode this sits over a simulated console canvas to preview future hardware integration).
+ * Compact corner/top countdown widget rendered when resource displayConfig has
+ * `overlayEnabled: true` (or when an overlay-capable hardware adapter is active).
  */
 export const OverlayCornerWidget: React.FC<OverlayCornerWidgetProps> = ({
   resourceName,
@@ -23,22 +25,35 @@ export const OverlayCornerWidget: React.FC<OverlayCornerWidgetProps> = ({
   progress,
   endingSoon,
   offline,
+  sessionLabel,
+  endsAtLabel,
 }) => {
   const accent = endingSoon ? COLORS.amber : COLORS.cyan;
 
   return (
     <View style={[styles.widget, { borderColor: endingSoon ? COLORS.amberBorder : COLORS.cyanBorder }]}>
       <View style={styles.header}>
-        <Text style={styles.station}>{resourceName}</Text>
+        <Text style={styles.station} numberOfLines={1}>
+          {resourceName}
+        </Text>
         <View style={styles.statusRow}>
           {offline ? <Icon name="wifi-off" size={14} color={COLORS.red} /> : null}
           <View style={[styles.liveDot, { backgroundColor: accent }]} />
         </View>
       </View>
 
-      <Text style={[styles.timer, { color: endingSoon ? COLORS.amber : COLORS.text }]}>
-        {formatCountdown(remainingSeconds)}
-      </Text>
+      <View style={styles.timerRow}>
+        <Text style={[styles.timer, { color: endingSoon ? COLORS.amber : COLORS.text }]}>
+          {formatCountdown(remainingSeconds)}
+        </Text>
+        {endsAtLabel ? <Text style={styles.endsAt}>{endsAtLabel}</Text> : null}
+      </View>
+
+      {sessionLabel ? (
+        <Text style={styles.label} numberOfLines={1}>
+          {sessionLabel}
+        </Text>
+      ) : null}
 
       <View style={styles.progressTrack}>
         <View
@@ -64,8 +79,9 @@ export const OverlayCornerWidget: React.FC<OverlayCornerWidgetProps> = ({
 
 const styles = StyleSheet.create({
   widget: {
-    width: 280,
-    backgroundColor: 'rgba(6, 10, 19, 0.88)',
+    minWidth: 268,
+    maxWidth: 340,
+    backgroundColor: 'rgba(6, 10, 19, 0.90)',
     borderWidth: 2,
     borderRadius: TV_SAFE.radiusMd,
     paddingHorizontal: 18,
@@ -80,6 +96,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 12,
     marginBottom: 4,
   },
   station: {
@@ -88,6 +105,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 1.4,
     textTransform: 'uppercase',
+    flexShrink: 1,
   },
   statusRow: {
     flexDirection: 'row',
@@ -99,11 +117,29 @@ const styles = StyleSheet.create({
     height: 8,
     borderRadius: 4,
   },
+  timerRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
   timer: {
-    fontSize: 44,
+    fontSize: 42,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
     letterSpacing: 1.5,
+  },
+  endsAt: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  label: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 2,
   },
   progressTrack: {
     height: 5,

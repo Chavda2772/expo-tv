@@ -90,10 +90,20 @@ When a booking is active with `tvCheckInStatus === "PENDING"`, `GET /api/tv/devi
 
 ---
 
-## Hardware Feasibility Note
+## Hardware Feasibility & Background App Overlay (Android TV)
 
-The default adapter (`StandardTvDisplayAdapter`) honestly reports:
+The app includes a local Expo config plugin ([`plugins/withOverlayTimer.js`](./plugins/withOverlayTimer.js)) that adds an Android foreground service (`OverlayTimerService`) using `SYSTEM_ALERT_WINDOW` + `FOREGROUND_SERVICE_SPECIAL_USE`:
+- Keeps a non-focusable, non-touchable floating countdown visible **over other Android TV apps** while PlayArena runs in the background (using a monotonic `SystemClock.elapsedRealtime()` timer).
+- Uses the position configured in PlayArena Admin (`top-left`, `top-right`, `bottom-left`, `bottom-right`).
+- Automatically launches when the app moves to the background during an active/paused session if permission is granted.
+- After running `npm run prebuild:tv` and installing the Android TV build, grant permission via **Maintenance → Grant Overlay Permission**, or over ADB on Android TV devices that hide the settings toggle:
+  ```bash
+  adb shell appops set com.playarena.tvagent SYSTEM_ALERT_WINDOW allow
+  ```
+- **Limitations:** `SYSTEM_ALERT_WINDOW` works on Android TV apps only (not Apple TV/tvOS or browsers), and does **not** overlay or lock external PS5/Xbox HDMI hardware inputs.
+
+The default adapter (`StandardTvDisplayAdapter`) continues to honestly report:
 - **Supported:** `fullscreenDisplay`, `lockDisplay` (in-app screen only)
-- **Unsupported:** `overlay`, `inputSwitching`, `hdmiLockSupported`, `remoteInputRestriction`
+- **Unsupported:** `overlay`, `inputSwitching`, `hdmiLockSupported`, `remoteInputRestriction` (external HDMI)
 
 In-app locks never emit `hdmiLockConfirmed: true`. Add a custom `DisplayAdapter` implementation only after validating real TV/vendor/video-controller hardware against console HDMI inputs.

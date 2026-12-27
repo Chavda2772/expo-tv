@@ -59,6 +59,30 @@ export interface ActiveBookingInfo {
   tvApprovedAt: string | null;
 }
 
+export type TvOverlayPosition =
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right';
+
+export type TvLockBehavior =
+  | 'FULLSCREEN_LOCK'
+  | 'SWITCH_HDMI'
+  | 'OVERLAY_WARNING'
+  | 'POWER_OFF';
+
+export interface TvDisplayConfig {
+  overlayEnabled: boolean;
+  overlayPosition: TvOverlayPosition;
+  warningThresholdSeconds: number;
+  lockBehavior: TvLockBehavior;
+  showBookingQr: boolean;
+  theme: 'dark' | 'arena';
+  manualLockState?: 'LOCKED' | 'UNLOCKED' | null;
+  manualLockReason?: string | null;
+  manualLockAt?: string | null;
+}
+
 export interface AgentSnapshot {
   deviceId: string;
   resourceId: string;
@@ -69,6 +93,7 @@ export interface AgentSnapshot {
   nextBooking?: NextBookingInfo | null;
   lockState?: TvLockStateInfo | null;
   activeBooking?: ActiveBookingInfo | null;
+  displayConfig?: TvDisplayConfig | null;
   revision: number;
   serverTime: string;
   session: GamingSession | null;
@@ -92,6 +117,7 @@ export interface SessionEngineState {
   nextBooking: NextBookingInfo | null;
   lockState: TvLockStateInfo | null;
   activeBooking: ActiveBookingInfo | null;
+  displayConfig: TvDisplayConfig | null;
   revision: number | null;
   session: GamingSession | null;
   totalDurationSeconds: number | null;

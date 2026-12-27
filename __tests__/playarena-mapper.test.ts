@@ -104,6 +104,10 @@ describe('playarena-mapper', () => {
     expect(snapshot.endingSoonThresholdSeconds).toBe(240);
     expect(snapshot.bookingUrl).toBe('http://localhost:3000/explore/res-1');
     expect(snapshot.qr?.mode).toBe('BOOK_STATION');
+    expect(snapshot.displayConfig?.overlayEnabled).toBe(true);
+    expect(snapshot.displayConfig?.overlayPosition).toBe('top-right');
+    expect(snapshot.displayConfig?.warningThresholdSeconds).toBe(240);
+    expect(snapshot.displayConfig?.lockBehavior).toBe('FULLSCREEN_LOCK');
     expect(snapshot.session?.id).toBe('bk-99');
     expect(snapshot.session?.label).toBe('EA FC 26');
     expect(pendingCommands).toHaveLength(1);
@@ -159,12 +163,26 @@ describe('playarena-mapper', () => {
     expect(parsed.snapshot.nextBooking?.gameName).toBe('FIFA 25');
 
     const hiddenQr = normalizePlayArenaSnapshot(
-      { ...checkInSnap, device: { ...checkInSnap.device, displayConfig: { showBookingQr: false } } },
+      {
+        ...checkInSnap,
+        device: {
+          ...checkInSnap.device,
+          displayConfig: {
+            showBookingQr: false,
+            overlayEnabled: false,
+            overlayPosition: 'bottom-left',
+            lockBehavior: 'SWITCH_HDMI',
+          },
+        },
+      },
       3,
       'http://localhost:3000'
     );
     expect(hiddenQr.snapshot.qr).toBeNull();
     expect(hiddenQr.snapshot.bookingUrl).toBeNull();
+    expect(hiddenQr.snapshot.displayConfig?.overlayEnabled).toBe(false);
+    expect(hiddenQr.snapshot.displayConfig?.overlayPosition).toBe('bottom-left');
+    expect(hiddenQr.snapshot.displayConfig?.lockBehavior).toBe('SWITCH_HDMI');
   });
 
   it('handles ADMIN_LOCKED and ADMIN_UNLOCKED snapshot states', () => {

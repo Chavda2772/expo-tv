@@ -11,7 +11,10 @@ import type {
   PairingRequest,
   PairingStatusResponse,
   SessionQrInfo,
+  TvDisplayConfig,
+  TvLockBehavior,
   TvLockStateInfo,
+  TvOverlayPosition,
 } from '../types';
 
 export type PlayArenaPlatform = 'ANDROID_TV' | 'GOOGLE_TV' | 'ANDROID_BOX' | 'WEB_KIOSK' | 'OTHER';
@@ -87,6 +90,9 @@ export interface PlayArenaDeviceSnapshot {
       lockBehavior?: string;
       showBookingQr?: boolean;
       theme?: string;
+      manualLockState?: 'LOCKED' | 'UNLOCKED' | null;
+      manualLockReason?: string | null;
+      manualLockAt?: string | null;
     };
   };
   assignment: null | {
@@ -160,6 +166,49 @@ export function normalizePairingStatus(raw: PlayArenaPairStatusResponse): Pairin
   return { status: 'PENDING' };
 }
 
+const VALID_OVERLAY_POSITIONS: ReadonlySet<string> = new Set([
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+]);
+
+const VALID_LOCK_BEHAVIORS: ReadonlySet<string> = new Set([
+  'FULLSCREEN_LOCK',
+  'SWITCH_HDMI',
+  'OVERLAY_WARNING',
+  'POWER_OFF',
+]);
+
+function normalizeDisplayConfig(
+  rawConfig: PlayArenaDeviceSnapshot['device']['displayConfig'],
+  fallbackWarningThreshold: number
+): TvDisplayConfig {
+  const rawPosition = rawConfig?.overlayPosition;
+  const overlayPosition: TvOverlayPosition =
+    typeof rawPosition === 'string' && VALID_OVERLAY_POSITIONS.has(rawPosition)
+      ? (rawPosition as TvOverlayPosition)
+      : 'top-right';
+
+  const rawLock = rawConfig?.lockBehavior;
+  const lockBehavior: TvLockBehavior =
+    typeof rawLock === 'string' && VALID_LOCK_BEHAVIORS.has(rawLock)
+      ? (rawLock as TvLockBehavior)
+      : 'FULLSCREEN_LOCK';
+
+  return {
+    overlayEnabled: typeof rawConfig?.overlayEnabled === 'boolean' ? rawConfig.overlayEnabled : true,
+    overlayPosition,
+    warningThresholdSeconds: fallbackWarningThreshold,
+    lockBehavior,
+    showBookingQr: rawConfig?.showBookingQr !== false,
+    theme: rawConfig?.theme === 'dark' ? 'dark' : 'arena',
+    manualLockState: rawConfig?.manualLockState ?? null,
+    manualLockReason: rawConfig?.manualLockReason ?? null,
+    manualLockAt: rawConfig?.manualLockAt ?? null,
+  };
+}
+
 /**
  * Normalizes PlayArena's GET /api/tv/device/state snapshot into the internal AgentSnapshot model.
  * Also supports extracting pendingCommands so callers can acknowledge them.
@@ -174,6 +223,7 @@ export function normalizePlayArenaSnapshot(
     typeof warningThreshold === 'number' && warningThreshold > 0
       ? Math.round(warningThreshold)
       : DEFAULT_ENDING_SOON_THRESHOLD_SECONDS;
+  const displayConfig = normalizeDisplayConfig(raw.device.displayConfig, threshold);
 
   const resourceId = raw.assignment?.resource.id ?? 'unassigned';
   const resourceName = raw.assignment?.resource.name ?? 'Unassigned Station';
@@ -269,6 +319,7 @@ export function normalizePlayArenaSnapshot(
       nextBooking: raw.nextBooking ? { ...raw.nextBooking } : null,
       lockState,
       activeBooking,
+      displayConfig,
       revision,
       serverTime: raw.serverTime,
       session,

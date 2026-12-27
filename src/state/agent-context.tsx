@@ -1,5 +1,6 @@
 import * as Network from 'expo-network';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 
 import {
   SimulatedOverlayDisplayAdapter,
@@ -31,19 +32,25 @@ import {
   DemoController,
   PlayArenaApiClient,
   PlayArenaRealtimeClient,
+  buildOverlayPayload,
   clearConfig,
   clearPairingStorage,
   detectHardwareMetadata,
+  getOverlayServiceStatus,
   loadConfig,
   loadDeviceIdentity,
   loadLastSnapshot,
   loadOrCreateDeviceFingerprint,
   loadPendingReports,
+  openOverlayPermissionSettings,
   saveAssignment,
   saveConfig,
   saveDeviceIdentity,
   saveLastSnapshot,
   savePendingReports,
+  startOrUpdateBackgroundOverlay,
+  stopBackgroundOverlay,
+  type OverlayServiceStatus,
 } from '../services';
 import type {
   AgentConfig,
@@ -92,6 +99,7 @@ interface AgentContextValue {
   lastOutcome: DisplayActionOutcome | null;
   lastSnapshotError: string | null;
   lastPingStatus: string | null;
+  overlayStatus: OverlayServiceStatus;
   secureTokenStorage: boolean;
   pendingReportCount: number;
   logs: AgentLogEntry[];
@@ -112,6 +120,10 @@ interface AgentContextValue {
   setDemoDrawerOpen: (open: boolean) => void;
   refreshSnapshotNow: () => Promise<void>;
   pingServerNow: () => Promise<void>;
+  refreshOverlayStatus: () => Promise<void>;
+  requestOverlayPermission: () => Promise<void>;
+  startTestBackgroundOverlay: () => Promise<void>;
+  stopManualBackgroundOverlay: () => Promise<void>;
   resetPairing: () => Promise<void>;
   exitToSetup: () => Promise<void>;
 
@@ -167,6 +179,11 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [lastOutcome, setLastOutcome] = useState<DisplayActionOutcome | null>(null);
   const [lastSnapshotError, setLastSnapshotError] = useState<string | null>(null);
   const [lastPingStatus, setLastPingStatus] = useState<string | null>(null);
+  const [overlayStatus, setOverlayStatus] = useState<OverlayServiceStatus>({
+    supported: false,
+    permissionGranted: false,
+    running: false,
+  });
   const [secureTokenStorage, setSecureTokenStorage] = useState(true);
   const [pendingReports, setPendingReports] = useState<PendingDeviceReport[]>([]);
   const [logs, setLogs] = useState<AgentLogEntry[]>([]);
@@ -204,6 +221,8 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const bootMonotonicRef = useRef<number>(0);
   const ackedCommandIdsRef = useRef<Set<string>>(new Set());
   const requestNewPairingRef = useRef<((cfg: AgentConfig) => Promise<void>) | null>(null);
+  const appStateRef = useRef<string>(AppState.currentState ?? 'active');
+  const manualOverlayPinnedRef = useRef<boolean>(false);
   const pairingPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const snapshotPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -1225,7 +1244,134 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [pushLog]);
 
+  const refreshOverlayStatus = useCallback(async () => {
+    const status = await getOverlayServiceStatus();
+    setOverlayStatus(status);
+  }, []);
+
+  const syncBackgroundOverlay = useCallback(
+    async (options?: { forceStart?: boolean }) => {
+      const current = sessionStateRef.current;
+      const mono = monotonicNow();
+      const rem = computeRemainingSeconds(current, mono);
+      const mode = deriveDisplayMode(current, rem);
+      const shouldShowForSession =
+        (mode === 'ACTIVE' || mode === 'ENDING_SOON' || mode === 'PAUSED') &&
+        current.displayConfig?.overlayEnabled !== false;
+      const inBackground = appStateRef.current !== 'active';
+
+      if (options?.forceStart || manualOverlayPinnedRef.current || (inBackground && shouldShowForSession)) {
+        const started = await startOrUpdateBackgroundOverlay(
+          buildOverlayPayload({
+            resourceName: current.resourceName ?? 'PlayArena',
+            sessionLabel: current.session?.label ?? (options?.forceStart ? 'Overlay preview' : null),
+            position: current.displayConfig?.overlayPosition ?? 'top-right',
+            endsAt: current.session?.endsAt ?? null,
+            serverNowMs: Date.now(),
+            remainingSeconds: rem ?? (options?.forceStart ? 300 : 0),
+            totalDurationSeconds: current.totalDurationSeconds ?? (options?.forceStart ? 300 : 0),
+            warningThresholdSeconds: current.endingSoonThresholdSeconds,
+            paused: mode === 'PAUSED',
+            offline:
+              connectionStateRef.current === 'OFFLINE' ||
+              connectionStateRef.current === 'RECONNECTING',
+            bringToFrontOnExpiry:
+              (current.displayConfig?.lockBehavior ?? 'FULLSCREEN_LOCK') === 'FULLSCREEN_LOCK',
+          })
+        );
+        const status = await getOverlayServiceStatus();
+        setOverlayStatus(status);
+        return started;
+      }
+
+      if (!manualOverlayPinnedRef.current) {
+        await stopBackgroundOverlay();
+        const status = await getOverlayServiceStatus();
+        setOverlayStatus(status);
+      }
+      return false;
+    },
+    []
+  );
+
+  const requestOverlayPermission = useCallback(async () => {
+    const opened = await openOverlayPermissionSettings();
+    pushLog(
+      opened ? 'info' : 'warn',
+      'overlay',
+      opened
+        ? 'Opened Android overlay permission settings — allow Display over other apps'
+        : 'Overlay permission screen is unavailable on this platform'
+    );
+  }, [pushLog]);
+
+  const startTestBackgroundOverlay = useCallback(async () => {
+    const status = await getOverlayServiceStatus();
+    setOverlayStatus(status);
+    if (!status.supported) {
+      pushLog('warn', 'overlay', 'System overlay service requires an Android TV native build');
+      return;
+    }
+    if (!status.permissionGranted) {
+      pushLog('warn', 'overlay', 'Overlay permission required — grant Display over other apps first');
+      return;
+    }
+    manualOverlayPinnedRef.current = true;
+    const ok = await syncBackgroundOverlay({ forceStart: true });
+    pushLog(
+      ok ? 'info' : 'error',
+      'overlay',
+      ok
+        ? 'Background overlay timer started — safe to switch apps on Android TV'
+        : 'Failed to start background overlay timer'
+    );
+  }, [pushLog, syncBackgroundOverlay]);
+
+  const stopManualBackgroundOverlay = useCallback(async () => {
+    manualOverlayPinnedRef.current = false;
+    await stopBackgroundOverlay();
+    const status = await getOverlayServiceStatus();
+    setOverlayStatus(status);
+    pushLog('info', 'overlay', 'Stopped background overlay timer');
+  }, [pushLog]);
+
+  // Monitor AppState transitions so the floating foreground service runs seamlessly when minimized
+  useEffect(() => {
+    let mounted = true;
+    void getOverlayServiceStatus().then((status) => {
+      if (mounted) {
+        setOverlayStatus(status);
+      }
+    });
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      const prevState = appStateRef.current;
+      appStateRef.current = nextState;
+      if (nextState === 'background' || nextState === 'inactive') {
+        void syncBackgroundOverlay();
+      } else if (nextState === 'active' && prevState !== 'active') {
+        void refreshOverlayStatus();
+        void syncBackgroundOverlay();
+        if (identityRef.current && configRef.current) {
+          void fetchAuthoritativeSnapshot('app-foreground');
+        }
+      }
+    });
+    return () => {
+      mounted = false;
+      subscription.remove();
+    };
+  }, [fetchAuthoritativeSnapshot, refreshOverlayStatus, syncBackgroundOverlay]);
+
+  // Keep running background/pinned overlay synced whenever session state, config, or connectivity changes
+  useEffect(() => {
+    if (route !== 'STATION' && !manualOverlayPinnedRef.current) return;
+    if (appStateRef.current === 'active' && !manualOverlayPinnedRef.current) return;
+    void syncBackgroundOverlay();
+  }, [connectionState, displayMode, route, sessionState, syncBackgroundOverlay]);
+
   const resetPairing = useCallback(async () => {
+    manualOverlayPinnedRef.current = false;
+    void stopBackgroundOverlay();
     stopPairingPoll();
     stopOperationalTimers();
     realtimeClient.destroy();
@@ -1264,6 +1410,8 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [demoController, pushLog, realtimeClient, requestNewPairing, stopOperationalTimers, stopPairingPoll]);
 
   const exitToSetup = useCallback(async () => {
+    manualOverlayPinnedRef.current = false;
+    void stopBackgroundOverlay();
     stopPairingPoll();
     stopOperationalTimers();
     realtimeClient.destroy();
@@ -1371,6 +1519,7 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     lastOutcome,
     lastSnapshotError,
     lastPingStatus,
+    overlayStatus,
     secureTokenStorage,
     pendingReportCount: pendingReports.length,
     logs,
@@ -1389,6 +1538,10 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setDemoDrawerOpen,
     refreshSnapshotNow,
     pingServerNow,
+    refreshOverlayStatus,
+    requestOverlayPermission,
+    startTestBackgroundOverlay,
+    stopManualBackgroundOverlay,
     resetPairing,
     exitToSetup,
     demoCompletePairing,
