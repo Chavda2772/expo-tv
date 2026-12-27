@@ -203,4 +203,23 @@ describe('session-engine', () => {
     expect(cleared.hasValidSnapshot).toBe(false);
     expect(cleared.resourceId).toBeNull();
   });
+
+  it('keeps display IDLE_LOCKED when lockState.mode is ADMIN_LOCKED even with an active session', () => {
+    const res = applySnapshot(
+      createInitialSessionState(300),
+      makeSnapshot({
+        revision: 50,
+        lockState: {
+          isLocked: true,
+          mode: 'ADMIN_LOCKED',
+          reason: 'Locked by admin',
+          updatedAt: '2026-12-27T10:00:00.000Z',
+        },
+      }),
+      1000
+    );
+    expect(res.applied).toBe(true);
+    expect(deriveDisplayMode(res.state, 3600)).toBe('IDLE_LOCKED');
+    expect(res.state.lockState?.mode).toBe('ADMIN_LOCKED');
+  });
 });

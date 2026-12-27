@@ -11,7 +11,7 @@ All JSON endpoints return the standard PlayArena envelope:
 
 ## 1. Pairing APIs (Unauthenticated)
 
-### 1.1 `POST /api/tv/pair/request` — Request Pairing Code (TV-Initiated)
+### 1.1 `POST /api/tv/pair/request` (alias: `POST /api/tv/request`) — Request Pairing Code (TV-Initiated)
 Creates a single-use 6-digit pairing code (valid for 5 minutes).
 
 **Body Parameters**
@@ -37,7 +37,7 @@ Creates a single-use 6-digit pairing code (valid for 5 minutes).
 
 ---
 
-### 1.2 `GET /api/tv/pair/status` — Poll Pairing Status
+### 1.2 `GET /api/tv/pair/status` (alias: `GET /api/tv/status`) — Poll Pairing Status
 Polled by the TV while displaying the pairing code. Returns `deviceToken` once when paired by Admin.
 
 **Query Parameters**
@@ -206,7 +206,7 @@ Lightweight connectivity & server-clock check. Updates `lastSeenAt` and returns 
 ### 2.4 `GET /api/tv/device/qr` — Current Session / Booking QR
 Returns the QR code payload for the TV screen.
 
-- When a booking is currently active and awaiting customer check-in (`tvCheckInStatus === "PENDING"`), `mode` is `"SESSION_CHECK_IN"` and `url` points to `/tv/session/<bookingId>`.
+- When a booking is currently active and awaiting customer check-in (`tvCheckInStatus === "PENDING"`), `mode` is `"SESSION_CHECK_IN"` and `url` points to `/booking/<bookingId>/approval`.
 - When no booking is awaiting check-in, `mode` is `"BOOK_STATION"` and `url` points to `/explore/<resourceId>`.
 
 **Response (`200 OK`)**
@@ -215,7 +215,7 @@ Returns the QR code payload for the TV screen.
   "success": true,
   "data": {
     "mode": "SESSION_CHECK_IN",
-    "url": "http://localhost:3000/tv/session/bkg_01",
+    "url": "http://localhost:3000/booking/bkg_01/approval",
     "bookingId": "bkg_01",
     "bookingNo": "PA-1024",
     "checkInStatus": "PENDING",
@@ -268,9 +268,9 @@ Opens a persistent `text/event-stream` connection. Sends `state:snapshot` immedi
 ## 3. QR Check-In Web Flow (Customer Mobile Browser)
 
 1. Customer books a session for a PS5/Xbox resource (`tvCheckInStatus` starts as `PENDING`).
-2. TV stays locked and displays the QR pointing to `/tv/session/<bookingId>` (or `/book/<resourceCode>`).
+2. TV stays locked and displays the QR pointing to `/booking/<bookingId>/approval` (legacy `/tv/session/<bookingId>` redirects there).
 3. Customer scans the QR code on their phone:
-   - If the logged-in user **owns the booking**: displays **Approve & Start** and **Deny** buttons.
-   - Clicking **Approve & Start** sets `tvCheckInStatus = "APPROVED"`, sends `SESSION_START` + `UNLOCK_REQUEST` commands, and pushes `state:snapshot` so the TV unlocks and starts the countdown in real time.
+   - If the logged-in user **owns the booking**: displays **Approve & Start** and **Deny** buttons (enabled during the active slot when not admin-locked).
+   - Clicking **Approve & Start** sets `tvCheckInStatus = "APPROVED"`, sends `SESSION_START` + `UNLOCK_REQUEST` commands, pushes `state:snapshot`, and returns the live TV command acknowledgement outcome.
    - Clicking **Deny** sets `tvCheckInStatus = "DENIED"` and keeps the TV locked.
    - If the scanning user **did not book the session**: displays an access-denied error page.

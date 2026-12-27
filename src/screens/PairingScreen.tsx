@@ -30,6 +30,11 @@ export const PairingScreen: React.FC = () => {
   const [adminCode, setAdminCode] = useState('');
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const serverClockOffsetMs = (() => {
+    if (!pairing?.serverTime) return 0;
+    const srv = Date.parse(pairing.serverTime);
+    return Number.isFinite(srv) ? srv - nowMs : 0;
+  })();
 
   useEffect(() => {
     if (!pairing?.expiresAt) {
@@ -42,7 +47,7 @@ export const PairingScreen: React.FC = () => {
   }, [pairing?.expiresAt]);
 
   const secondsLeft = pairing?.expiresAt
-    ? Math.max(0, Math.ceil((Date.parse(pairing.expiresAt) - nowMs) / 1000))
+    ? Math.max(0, Math.ceil((Date.parse(pairing.expiresAt) - (nowMs + serverClockOffsetMs)) / 1000))
     : null;
 
   const rawCode = pairing?.code ?? '------';
@@ -67,8 +72,8 @@ export const PairingScreen: React.FC = () => {
         <View style={styles.codeSection}>
           <Text style={styles.eyebrow}>PAIR THIS TV IN PLAYARENA</Text>
           <Text style={styles.instructions}>
-            Open <Text style={styles.highlight}>Devices → Pair Device</Text> in the PlayArena staff
-            dashboard, enter the code below, and assign a gaming station.
+            Open <Text style={styles.highlight}>Admin → TV Devices → Pair TV</Text> in PlayArena,
+            enter the code below, and assign a gaming station (e.g., PS5-01).
           </Text>
 
           <View style={[styles.codeCard, expired && styles.codeCardExpired]}>

@@ -36,10 +36,18 @@ describe('playarena-mapper', () => {
       deviceId: 'tv-fp-1',
       name: 'PS5 Display',
       deviceToken: 'patv_secret123',
+      resourceId: 'res-ps5-1',
+      resourceName: 'PS5 Station #1',
+      consoleType: 'PS5',
+      bookingUrl: 'http://10.0.0.5:3000/explore/res-ps5-1',
     });
     expect(completed.status).toBe('COMPLETED');
     expect(completed.deviceId).toBe('tv-fp-1');
     expect(completed.deviceToken).toBe('patv_secret123');
+    expect(completed.resourceId).toBe('res-ps5-1');
+    expect(completed.resourceName).toBe('PS5 Station #1');
+    expect(completed.consoleType).toBe('PS5');
+    expect(completed.bookingUrl).toBe('http://10.0.0.5:3000/explore/res-ps5-1');
   });
 
   it('normalizes assigned ACTIVE/EXPIRING/IDLE PlayArena snapshots', () => {
@@ -129,7 +137,7 @@ describe('playarena-mapper', () => {
       },
       qr: {
         mode: 'SESSION_CHECK_IN',
-        url: 'http://localhost:3000/tv/session/bkg_01',
+        url: 'http://localhost:3000/booking/bkg_01/approval',
         bookingId: 'bkg_01',
         bookingNo: 'PA-1024',
         checkInStatus: 'PENDING',
@@ -146,7 +154,7 @@ describe('playarena-mapper', () => {
     const parsed = normalizePlayArenaSnapshot(checkInSnap, 2, 'http://localhost:3000');
     expect(parsed.snapshot.displayMode).toBe('IDLE_LOCKED');
     expect(parsed.snapshot.qr?.mode).toBe('SESSION_CHECK_IN');
-    expect(parsed.snapshot.qr?.url).toBe('http://localhost:3000/tv/session/bkg_01');
+    expect(parsed.snapshot.qr?.url).toBe('http://localhost:3000/booking/bkg_01/approval');
     expect(parsed.snapshot.qr?.bookingNo).toBe('PA-1024');
     expect(parsed.snapshot.nextBooking?.gameName).toBe('FIFA 25');
 
@@ -157,6 +165,63 @@ describe('playarena-mapper', () => {
     );
     expect(hiddenQr.snapshot.qr).toBeNull();
     expect(hiddenQr.snapshot.bookingUrl).toBeNull();
+  });
+
+  it('handles ADMIN_LOCKED and ADMIN_UNLOCKED snapshot states', () => {
+    const lockedRaw: PlayArenaDeviceSnapshot = {
+      serverTime: '2026-12-27T10:00:00.000Z',
+      device: {
+        id: 'sd-1',
+        deviceId: 'tv-fp-1',
+        name: 'TV-1',
+        platform: 'ANDROID_TV',
+        status: 'ONLINE',
+      },
+      assignment: {
+        id: 'asg-1',
+        resourceId: 'res-1',
+        consoleType: 'PS5',
+        resource: { id: 'res-1', name: 'PS5 #1', code: 'PS5-01', status: 'ACTIVE' },
+      },
+      lockState: {
+        isLocked: true,
+        mode: 'ADMIN_LOCKED',
+        reason: 'Payment pending',
+        updatedAt: '2026-12-27T09:59:00.000Z',
+      },
+      session: {
+        state: 'LOCKED',
+        bookingId: 'bkg_01',
+        bookingNo: 'PA-1024',
+        gameName: 'GTA V',
+        startedAt: null,
+        endsAt: null,
+        remainingSeconds: 0,
+      },
+    };
+
+    const locked = normalizePlayArenaSnapshot(lockedRaw, 7, 'http://localhost:3000');
+    expect(locked.snapshot.displayMode).toBe('IDLE_LOCKED');
+    expect(locked.snapshot.session).toBeNull();
+    expect(locked.snapshot.lockState?.mode).toBe('ADMIN_LOCKED');
+    expect(locked.snapshot.lockState?.reason).toBe('Payment pending');
+
+    const unlockedRaw: PlayArenaDeviceSnapshot = {
+      ...lockedRaw,
+      lockState: {
+        isLocked: false,
+        mode: 'ADMIN_UNLOCKED',
+        reason: 'Complimentary 15m',
+        updatedAt: '2026-12-27T10:01:00.000Z',
+      },
+      session: {
+        ...lockedRaw.session,
+        state: 'UNLOCKED',
+      },
+    };
+    const unlocked = normalizePlayArenaSnapshot(unlockedRaw, 8, 'http://localhost:3000');
+    expect(unlocked.snapshot.lockState?.mode).toBe('ADMIN_UNLOCKED');
+    expect(unlocked.snapshot.displayMode).toBe('IDLE_LOCKED');
   });
 
   it('normalizes unassigned device snapshots gracefully as IDLE_LOCKED', () => {

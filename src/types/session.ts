@@ -41,6 +41,24 @@ export interface NextBookingInfo {
   endAt: string;
 }
 
+export interface TvLockStateInfo {
+  isLocked: boolean;
+  mode: 'AUTO' | 'ADMIN_LOCKED' | 'ADMIN_UNLOCKED';
+  reason: string | null;
+  updatedAt: string | null;
+}
+
+export interface ActiveBookingInfo {
+  bookingId: string;
+  bookingNo: string;
+  gameName: string | null;
+  startAt: string;
+  endAt: string;
+  durationMinutes: number;
+  checkInStatus: 'PENDING' | 'APPROVED' | 'DENIED';
+  tvApprovedAt: string | null;
+}
+
 export interface AgentSnapshot {
   deviceId: string;
   resourceId: string;
@@ -49,6 +67,8 @@ export interface AgentSnapshot {
   bookingUrl?: string | null;
   qr?: SessionQrInfo | null;
   nextBooking?: NextBookingInfo | null;
+  lockState?: TvLockStateInfo | null;
+  activeBooking?: ActiveBookingInfo | null;
   revision: number;
   serverTime: string;
   session: GamingSession | null;
@@ -70,6 +90,8 @@ export interface SessionEngineState {
   bookingUrl: string | null;
   qr: SessionQrInfo | null;
   nextBooking: NextBookingInfo | null;
+  lockState: TvLockStateInfo | null;
+  activeBooking: ActiveBookingInfo | null;
   revision: number | null;
   session: GamingSession | null;
   totalDurationSeconds: number | null;

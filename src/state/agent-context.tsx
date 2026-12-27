@@ -371,7 +371,7 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [pushLog]);
 
   const executeDisplayAction = useCallback(
-    async (mode: DisplayMode, stateForReport: SessionEngineState) => {
+    async (mode: DisplayMode, stateForReport: SessionEngineState): Promise<DisplayActionOutcome> => {
       const adapter = adapterRef.current;
       const caps = adapter.getCapabilities();
       const command = modeToCommand(mode, caps.overlay);
@@ -383,12 +383,12 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       const reportKey = `${stateForReport.resourceId ?? 'none'}:${stateForReport.revision ?? 'none'}:${mode}:${command}:${outcome.success}`;
       if (lastReportedKeyRef.current === reportKey) {
-        return;
+        return outcome;
       }
       lastReportedKeyRef.current = reportKey;
 
       const id = identityRef.current;
-      if (!id) return;
+      if (!id) return outcome;
 
       if (outcome.success && outcome.supported) {
         const appliedPayload: DeviceAppliedPayload = {
@@ -424,6 +424,8 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         pushLog('warn', 'adapter', `${outcome.errorCode ?? 'FAILED'}: ${outcome.message}`);
         await dispatchReport('device:operation-failed', failPayload);
       }
+
+      return outcome;
     },
     [dispatchReport, pushLog]
   );
@@ -491,31 +493,101 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             !caps.hdmiLockSupported);
 
         try {
+          if (isDiagnosticPing) {
+            await api.acknowledgeCommand(id.deviceToken, cmd.commandId, {
+              status: 'SUCCEEDED',
+              result: {
+                applied: true,
+                ping: 'pong',
+                adapterName: caps.adapterName,
+                message: 'TV device is online and responded to diagnostic ping.',
+              },
+            });
+            pushLog('info', 'command', `Ack ${cmd.type} -> SUCCEEDED`);
+            continue;
+          }
+
+          if (requiresExternalHw) {
+            const msg = 'Standard TV app does not support external HDMI overlay/locking/input switching.';
+            await api.acknowledgeCommand(id.deviceToken, cmd.commandId, {
+              status: 'UNSUPPORTED',
+              result: {
+                applied: false,
+                hdmiLockConfirmed: false,
+                adapterName: caps.adapterName,
+                overlaySupported: caps.overlay,
+                message: msg,
+              },
+              errorMessage: msg,
+            });
+            pushLog('warn', 'command', `Ack ${cmd.type} -> UNSUPPORTED`);
+            continue;
+          }
+
+          // Execute the display action corresponding to the authoritative state / command
+          const currentState = sessionStateRef.current;
+          const rem = computeRemainingSeconds(currentState, monotonicNow());
+          const derivedMode = deriveDisplayMode(currentState, rem);
+          const targetMode: DisplayMode =
+            typeUpper === 'LOCK_REQUEST'
+              ? 'IDLE_LOCKED'
+              : typeUpper === 'SESSION_END'
+                ? 'COMPLETED_LOCKED'
+                : typeUpper === 'SESSION_PAUSE'
+                  ? 'PAUSED'
+                  : derivedMode;
+
+          lastReportedKeyRef.current = null;
+          const outcome = await executeDisplayAction(targetMode, currentState);
+
+          let ackStatus: 'SUCCEEDED' | 'FAILED' | 'UNSUPPORTED' = 'SUCCEEDED';
+          if (!outcome.supported) {
+            ackStatus = 'UNSUPPORTED';
+          } else if (!outcome.success) {
+            ackStatus = 'FAILED';
+          }
+
+          const message =
+            typeUpper === 'LOCK_REQUEST'
+              ? outcome.success
+                ? 'In-app station lock screen displayed on TV (HDMI lock not hardware-enforced).'
+                : outcome.message
+              : typeUpper === 'UNLOCK_REQUEST'
+                ? outcome.success
+                  ? `TV station unlocked (${currentState.lockState?.mode ?? derivedMode}).`
+                  : outcome.message
+                : typeUpper === 'SESSION_EXTEND'
+                  ? outcome.success
+                    ? 'TV countdown updated with extended session duration.'
+                    : outcome.message
+                  : typeUpper === 'SESSION_START'
+                    ? outcome.success
+                      ? 'Session started and TV screen unlocked.'
+                      : outcome.message
+                    : outcome.message;
+
           await api.acknowledgeCommand(id.deviceToken, cmd.commandId, {
-            status: requiresExternalHw ? 'UNSUPPORTED' : 'SUCCEEDED',
-            result: isDiagnosticPing
-              ? { applied: true, ping: 'pong', adapterName: caps.adapterName }
-              : {
-                  applied: !requiresExternalHw,
-                  hdmiLockConfirmed: false,
-                  adapterName: caps.adapterName,
-                  overlaySupported: caps.overlay,
-                },
-            errorMessage: requiresExternalHw
-              ? 'Standard TV APK does not support external HDMI overlay/locking/input switching.'
-              : undefined,
+            status: ackStatus,
+            result: {
+              applied: outcome.success,
+              success: outcome.success,
+              supported: outcome.supported,
+              appliedMode: outcome.appliedMode,
+              hdmiLockConfirmed: outcome.hdmiLockConfirmed,
+              adapterName: outcome.adapterName,
+              overlaySupported: caps.overlay,
+              errorCode: outcome.errorCode ?? null,
+              message,
+            },
+            errorMessage: ackStatus === 'SUCCEEDED' ? undefined : message,
           });
-          pushLog(
-            requiresExternalHw ? 'warn' : 'info',
-            'command',
-            `Ack ${cmd.type} -> ${requiresExternalHw ? 'UNSUPPORTED' : 'SUCCEEDED'}`
-          );
+          pushLog(ackStatus === 'SUCCEEDED' ? 'info' : 'warn', 'command', `Ack ${cmd.type} -> ${ackStatus}`);
         } catch {
           ackedCommandIdsRef.current.delete(cmd.commandId);
         }
       }
     },
-    [pushLog]
+    [executeDisplayAction, pushLog]
   );
 
   const nextLocalRevision = useCallback(() => {
@@ -692,10 +764,16 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           },
           onCommand: (rawPayload) => {
             const cmd = rawPayload as PlayArenaPendingCommand | null;
-            if (cmd?.commandId) {
+            const typeUpper = String(cmd?.type ?? '').toUpperCase();
+            if (cmd?.commandId && typeUpper === 'DIAGNOSTIC_PING') {
               void handlePendingCommands([cmd]);
+              return;
             }
-            void fetchAuthoritativeSnapshot('sse:command');
+            void fetchAuthoritativeSnapshot('sse:command').then(() => {
+              if (cmd?.commandId) {
+                return handlePendingCommands([cmd]);
+              }
+            });
           },
           onSessionEvent: (eventName) => {
             pushLog('info', eventName, 'Session event received — fetching latest state');
@@ -718,6 +796,7 @@ export const AgentProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
       }
 
+      void sendHeartbeat();
       heartbeatRef.current = setInterval(() => {
         void sendHeartbeat();
       }, cfg.heartbeatIntervalMs);

@@ -20,36 +20,71 @@ export const IdleLockedScreen: React.FC = () => {
 
   const qr = sessionState.qr;
   const qrUrl = qr?.url ?? sessionState.bookingUrl;
-  const isCheckIn = qr?.mode === 'SESSION_CHECK_IN';
+  const isAdminLocked = sessionState.lockState?.mode === 'ADMIN_LOCKED';
+  const isAdminUnlocked = sessionState.lockState?.mode === 'ADMIN_UNLOCKED';
+  const isCheckIn = !isAdminLocked && qr?.mode === 'SESSION_CHECK_IN';
   const isDenied = isCheckIn && qr?.checkInStatus === 'DENIED';
   const nextBooking = sessionState.nextBooking;
+  const activeBooking = sessionState.activeBooking;
 
-  const badgeLabel = isCheckIn
-    ? isDenied
-      ? 'CHECK-IN DENIED • LOCKED'
-      : 'SCAN QR TO START SESSION'
-    : 'STATION LOCKED';
-  const badgeTone = isDenied ? 'red' : isCheckIn ? 'amber' : 'cyan';
+  const badgeLabel = isAdminLocked
+    ? 'LOCKED BY ADMIN'
+    : isAdminUnlocked
+      ? 'UNLOCKED BY ADMIN'
+      : isCheckIn
+        ? isDenied
+          ? 'CHECK-IN DENIED • LOCKED'
+          : 'SCAN QR TO APPROVE & START'
+        : 'STATION LOCKED';
 
-  const cardTitle = isCheckIn
-    ? isDenied
-      ? `Check-in denied${qr?.bookingNo ? ` (${qr.bookingNo})` : ''}`
-      : `Approve & start${qr?.bookingNo ? ` • ${qr.bookingNo}` : ''}`
-    : 'Ready for next session';
+  const badgeTone = isAdminLocked || isDenied
+    ? 'red'
+    : isAdminUnlocked
+      ? 'green'
+      : isCheckIn
+        ? 'amber'
+        : 'cyan';
 
-  const cardSubtitle = isCheckIn
-    ? isDenied
-      ? 'This booking was denied on check-in. Please contact PlayArena staff if this is unexpected.'
-      : 'Scan the QR code with the phone logged into the booking account, then tap Approve & Start to unlock this TV.'
-    : 'Ask PlayArena staff to start your session or scan the QR code to book this station.';
+  const cardTitle = isAdminLocked
+    ? 'Station locked by PlayArena staff'
+    : isAdminUnlocked
+      ? 'Station unlocked & ready'
+      : isCheckIn
+        ? isDenied
+          ? `Check-in denied${qr?.bookingNo ? ` (${qr.bookingNo})` : ''}`
+          : `Approve & start${qr?.bookingNo ? ` • ${qr.bookingNo}` : ''}`
+        : 'Ready for next session';
+
+  const cardSubtitle = isAdminLocked
+    ? sessionState.lockState?.reason ||
+      'Please contact PlayArena reception to unlock this station.'
+    : isAdminUnlocked
+      ? sessionState.lockState?.reason ||
+        'PlayArena admin unlocked this station. Have fun playing!'
+      : isCheckIn
+        ? isDenied
+          ? 'This booking was denied on check-in. Please contact PlayArena staff if this is unexpected.'
+          : 'Scan the QR code with the phone logged into the booking account. Only the player who booked this slot can approve and start.'
+        : 'Ask PlayArena staff to start your session or scan the QR code to book this station.';
 
   const qrLabel = isCheckIn
-    ? `Check in${qr?.bookingNo ? ` • ${qr.bookingNo}` : ''}`
+    ? `Approve & start${qr?.bookingNo ? ` • ${qr.bookingNo}` : ''}`
     : `Scan to book ${stationName}`;
+
+  const activeSlotLabel = activeBooking
+    ? `${activeBooking.gameName ? `${activeBooking.gameName} • ` : ''}${formatClockTime(Date.parse(activeBooking.startAt))} – ${formatClockTime(Date.parse(activeBooking.endAt))}`
+    : null;
 
   return (
     <View style={styles.container}>
-      <View style={[styles.ambientGlow, isCheckIn && !isDenied && styles.ambientGlowAmber]} />
+      <View
+        style={[
+          styles.ambientGlow,
+          isCheckIn && !isDenied && styles.ambientGlowAmber,
+          (isAdminLocked || isDenied) && styles.ambientGlowRed,
+          isAdminUnlocked && styles.ambientGlowGreen,
+        ]}
+      />
       <TopStatusBar />
 
       <View style={styles.body}>
@@ -69,20 +104,36 @@ export const IdleLockedScreen: React.FC = () => {
             style={[
               styles.lockCard,
               isCheckIn && !isDenied && styles.lockCardCheckIn,
-              isDenied && styles.lockCardDenied,
+              (isAdminLocked || isDenied) && styles.lockCardDenied,
+              isAdminUnlocked && styles.lockCardUnlocked,
             ]}
           >
             <View
               style={[
                 styles.lockIconBox,
                 isCheckIn && !isDenied && styles.lockIconBoxAmber,
-                isDenied && styles.lockIconBoxRed,
+                (isAdminLocked || isDenied) && styles.lockIconBoxRed,
+                isAdminUnlocked && styles.lockIconBoxGreen,
               ]}
             >
               <Icon
-                name={isDenied ? 'warning' : 'lock'}
+                name={
+                  isAdminUnlocked
+                    ? 'check'
+                    : isAdminLocked || isDenied
+                      ? 'warning'
+                      : 'lock'
+                }
                 size={28}
-                color={isDenied ? COLORS.red : isCheckIn ? COLORS.amber : COLORS.cyan}
+                color={
+                  isAdminUnlocked
+                    ? COLORS.green
+                    : isAdminLocked || isDenied
+                      ? COLORS.red
+                      : isCheckIn
+                        ? COLORS.amber
+                        : COLORS.cyan
+                }
               />
             </View>
             <View style={styles.lockCopy}>
@@ -90,6 +141,13 @@ export const IdleLockedScreen: React.FC = () => {
               <Text style={styles.lockSubtitle}>{cardSubtitle}</Text>
             </View>
           </View>
+
+          {activeSlotLabel && (isCheckIn || isAdminLocked) ? (
+            <View style={styles.nextBookingPill}>
+              <Icon name="clock" size={15} color={COLORS.amber} />
+              <Text style={styles.nextBookingText}>Current slot: {activeSlotLabel}</Text>
+            </View>
+          ) : null}
 
           {nextBooking && !isCheckIn ? (
             <View style={styles.nextBookingPill}>
@@ -111,7 +169,7 @@ export const IdleLockedScreen: React.FC = () => {
           ) : null}
         </View>
 
-        {qrUrl ? (
+        {qrUrl && !isAdminLocked ? (
           <View style={[styles.qrCol, isCheckIn && !isDenied && styles.qrColHighlight]}>
             <QrCodeView value={qrUrl} size={220} label={qrLabel} />
           </View>
@@ -139,6 +197,12 @@ const styles = StyleSheet.create({
   },
   ambientGlowAmber: {
     backgroundColor: 'rgba(245, 158, 11, 0.075)',
+  },
+  ambientGlowRed: {
+    backgroundColor: 'rgba(239, 68, 68, 0.08)',
+  },
+  ambientGlowGreen: {
+    backgroundColor: 'rgba(16, 185, 129, 0.075)',
   },
   body: {
     flex: 1,
@@ -193,6 +257,10 @@ const styles = StyleSheet.create({
     borderColor: COLORS.redBorder,
     backgroundColor: COLORS.redSoft,
   },
+  lockCardUnlocked: {
+    borderColor: COLORS.greenBorder,
+    backgroundColor: COLORS.greenSoft,
+  },
   lockIconBox: {
     width: 60,
     height: 60,
@@ -210,6 +278,10 @@ const styles = StyleSheet.create({
   lockIconBoxRed: {
     backgroundColor: COLORS.redSoft,
     borderColor: COLORS.redBorder,
+  },
+  lockIconBoxGreen: {
+    backgroundColor: COLORS.greenSoft,
+    borderColor: COLORS.greenBorder,
   },
   lockCopy: {
     flex: 1,

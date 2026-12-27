@@ -1,5 +1,6 @@
 import { DEFAULT_ENDING_SOON_THRESHOLD_SECONDS } from '../constants/config';
 import type {
+  ActiveBookingInfo,
   AgentPlatform,
   AgentSnapshot,
   DeviceAppliedPayload,
@@ -10,6 +11,7 @@ import type {
   PairingRequest,
   PairingStatusResponse,
   SessionQrInfo,
+  TvLockStateInfo,
 } from '../types';
 
 export type PlayArenaPlatform = 'ANDROID_TV' | 'GOOGLE_TV' | 'ANDROID_BOX' | 'WEB_KIOSK' | 'OTHER';
@@ -29,6 +31,11 @@ export interface PlayArenaPairStatusResponse {
   deviceId?: string;
   name?: string;
   deviceToken?: string;
+  resourceId?: string | null;
+  resourceName?: string | null;
+  consoleType?: string | null;
+  bookingUrl?: string | null;
+  serverTime?: string;
 }
 
 export interface PlayArenaPendingCommand {
@@ -96,8 +103,10 @@ export interface PlayArenaDeviceSnapshot {
       games?: { id: string; name: string; slug: string }[];
     };
   };
+  lockState?: TvLockStateInfo | null;
+  activeBooking?: ActiveBookingInfo | null;
   session: {
-    state: 'IDLE' | 'ACTIVE' | 'EXPIRING' | 'PAUSED' | 'COMPLETED' | 'ENDED';
+    state: 'IDLE' | 'LOCKED' | 'UNLOCKED' | 'ACTIVE' | 'EXPIRING' | 'PAUSED' | 'COMPLETED' | 'ENDED';
     bookingId: string | null;
     bookingNo: string | null;
     gameName: string | null;
@@ -139,6 +148,10 @@ export function normalizePairingStatus(raw: PlayArenaPairStatusResponse): Pairin
       status: 'COMPLETED',
       deviceId: raw.deviceId,
       deviceToken: raw.deviceToken,
+      resourceId: raw.resourceId ?? undefined,
+      resourceName: raw.resourceName ?? undefined,
+      consoleType: raw.consoleType ?? null,
+      bookingUrl: raw.bookingUrl ?? null,
     };
   }
   if (raw.expired) {
@@ -191,8 +204,19 @@ export function normalizePlayArenaSnapshot(
         : null;
   const bookingUrl = qr?.url ?? null;
 
+  const lockState: TvLockStateInfo | null = raw.lockState ? { ...raw.lockState } : null;
+  const activeBooking: ActiveBookingInfo | null = raw.activeBooking
+    ? { ...raw.activeBooking }
+    : null;
+
   const s = raw.session;
-  const isIdle = !s || s.state === 'IDLE' || (!s.bookingId && !s.endsAt && s.remainingSeconds <= 0);
+  const isAdminLocked = lockState?.mode === 'ADMIN_LOCKED' || s?.state === 'LOCKED';
+  const isIdle =
+    isAdminLocked ||
+    !s ||
+    s.state === 'IDLE' ||
+    s.state === 'UNLOCKED' ||
+    (!s.bookingId && !s.endsAt && s.remainingSeconds <= 0);
 
   let session: AgentSnapshot['session'] = null;
   let displayMode: AgentSnapshot['displayMode'] = 'IDLE_LOCKED';
@@ -243,6 +267,8 @@ export function normalizePlayArenaSnapshot(
       bookingUrl,
       qr,
       nextBooking: raw.nextBooking ? { ...raw.nextBooking } : null,
+      lockState,
+      activeBooking,
       revision,
       serverTime: raw.serverTime,
       session,

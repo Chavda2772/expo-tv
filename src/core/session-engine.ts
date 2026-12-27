@@ -30,6 +30,8 @@ export function createInitialSessionState(
     bookingUrl: null,
     qr: null,
     nextBooking: null,
+    lockState: null,
+    activeBooking: null,
     revision: null,
     session: null,
     totalDurationSeconds: null,
@@ -171,6 +173,8 @@ export function applySnapshot(
     bookingUrl: snapshot.bookingUrl ?? snapshot.qr?.url ?? null,
     qr: snapshot.qr ? { ...snapshot.qr } : null,
     nextBooking: snapshot.nextBooking ? { ...snapshot.nextBooking } : null,
+    lockState: snapshot.lockState ? { ...snapshot.lockState } : null,
+    activeBooking: snapshot.activeBooking ? { ...snapshot.activeBooking } : null,
     revision: snapshot.revision,
     session: snapshot.session ? { ...snapshot.session } : null,
     totalDurationSeconds,
@@ -258,6 +262,10 @@ export function deriveDisplayMode(
 ): DisplayMode {
   if (!state.hasValidSnapshot) {
     return 'UNAVAILABLE_LOCKED';
+  }
+
+  if (state.lockState?.mode === 'ADMIN_LOCKED') {
+    return 'IDLE_LOCKED';
   }
 
   const session = state.session;
