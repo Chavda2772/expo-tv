@@ -66,6 +66,9 @@
       "playarena": {
         "defaultServerUrl": "",
         "defaultRealtimeUrl": ""
+      },
+      "eas": {
+        "projectId": "a1fad7d1-4c38-4a8d-b153-f5dc5d844de6"
       }
     }
   }

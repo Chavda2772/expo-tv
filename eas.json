@@ -1,0 +1,16 @@
+{
+    "build": {
+        "apk": {
+            "distribution": "internal",
+            "env": {
+                "EXPO_TV": "1",
+                "EXPO_PUBLIC_PLAYARENA_SERVER_URL": "http://10.232.176.200:3000",
+                "EXPO_PUBLIC_PLAYARENA_REALTIME_URL": "http://10.232.176.200:3000",
+                "EXPO_PUBLIC_ENABLE_DEMO_MODE": "false"
+            },
+            "android": {
+                "buildType": "apk"
+            }
+        }
+    }
+}
