@@ -1,0 +1,67 @@
+{
+  "expo": {
+    "name": "PlayArena TV Agent",
+    "slug": "playarena-tv-agent",
+    "version": "1.0.0",
+    "orientation": "landscape",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#070B14",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#070B14"
+    },
+    "ios": {
+      "bundleIdentifier": "com.playarena.tvagent",
+      "supportsTablet": true,
+      "infoPlist": {
+        "UIUserInterfaceStyle": "Dark",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
+    },
+    "android": {
+      "package": "com.playarena.tvagent",
+      "usesCleartextTraffic": true,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#070B14"
+      },
+      "permissions": [
+        "INTERNET",
+        "ACCESS_NETWORK_STATE",
+        "ACCESS_WIFI_STATE",
+        "WAKE_LOCK"
+      ]
+    },
+    "plugins": [
+      [
+        "@react-native-tvos/config-tv",
+        {
+          "isTV": true,
+          "androidTVRequired": true,
+          "removeFlipperOnAndroid": true,
+          "tvosDeploymentTarget": "15.1",
+          "androidTVBanner": "./assets/tv-banner.png",
+          "androidTVIcon": "./assets/icon.png",
+          "appleTVImages": {
+            "icon": "./assets/tvos-icon-1280x768.png",
+            "iconSmall": "./assets/tvos-icon-400x240.png",
+            "iconSmall2x": "./assets/tvos-icon-800x480.png",
+            "topShelf": "./assets/tvos-topshelf-1920x720.png",
+            "topShelfWide": "./assets/tvos-topshelf-wide-2320x720.png"
+          }
+        }
+      ],
+      "expo-secure-store"
+    ],
+    "extra": {
+      "playarena": {
+        "defaultServerUrl": "",
+        "defaultRealtimeUrl": ""
+      }
+    }
+  }
+}
